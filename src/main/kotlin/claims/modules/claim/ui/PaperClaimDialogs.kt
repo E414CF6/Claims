@@ -21,10 +21,14 @@ internal class PaperClaimDialogs(
     private val configProvider: () -> ClaimsConfig,
     private val messages: MessageService,
     private val claimManager: ClaimManager,
+    private val sessions: ClaimSessionStore,
     private val onReopenClaimDetail: (Player, Claim) -> Unit,
 ) {
     private fun oneShotOptions(): ClickCallback.Options =
         ClickCallback.Options.builder().uses(1).build()
+
+    private fun isBypassing(player: Player): Boolean =
+        sessions.state(player.uniqueId).adminBypass && player.hasPermission("claims.admin")
 
     fun openClaimSettingsDialog(player: Player, claim: Claim) {
         val cfg = configProvider()
@@ -80,21 +84,30 @@ internal class PaperClaimDialogs(
             .width(130)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
-                val newName = response.getText("name")?.trim()?.takeIf { it.isNotEmpty() } ?: claim.name
+                val live = claimManager.getClaimById(claim.id)
+                if (live == null) {
+                    messages.send(p, "not-in-claim")
+                    return@customClick
+                }
+                if (!live.hasPermission(p.uniqueId, ClaimPermission.MANAGE, isBypassing(p))) {
+                    messages.send(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                    return@customClick
+                }
+                val newName = response.getText("name")?.trim()?.takeIf { it.isNotEmpty() } ?: live.name
                 val newGreeting = response.getText("greeting")?.trim()
-                claimManager.updateMetadata(claim, newName, newGreeting)
+                claimManager.updateMetadata(live, newName, newGreeting)
 
-                response.getBoolean("pvp")?.let { claimManager.setFlag(claim, ClaimFlag.PVP, it) }
-                response.getBoolean("explosions")?.let { claimManager.setFlag(claim, ClaimFlag.EXPLOSIONS, it) }
-                response.getBoolean("fire_spread")?.let { claimManager.setFlag(claim, ClaimFlag.FIRE_SPREAD, it) }
-                response.getBoolean("mob_griefing")?.let { claimManager.setFlag(claim, ClaimFlag.MOB_GRIEFING, it) }
-                response.getBoolean("public_access")?.let { claimManager.setFlag(claim, ClaimFlag.PUBLIC_ACCESS, it) }
+                response.getBoolean("pvp")?.let { claimManager.setFlag(live, ClaimFlag.PVP, it) }
+                response.getBoolean("explosions")?.let { claimManager.setFlag(live, ClaimFlag.EXPLOSIONS, it) }
+                response.getBoolean("fire_spread")?.let { claimManager.setFlag(live, ClaimFlag.FIRE_SPREAD, it) }
+                response.getBoolean("mob_griefing")?.let { claimManager.setFlag(live, ClaimFlag.MOB_GRIEFING, it) }
+                response.getBoolean("public_access")?.let { claimManager.setFlag(live, ClaimFlag.PUBLIC_ACCESS, it) }
                 response.getBoolean("piston_cross_border")
-                    ?.let { claimManager.setFlag(claim, ClaimFlag.PISTON_CROSS_BORDER, it) }
-                response.getBoolean("entry_notify")?.let { claimManager.setFlag(claim, ClaimFlag.ENTRY_NOTIFY, it) }
+                    ?.let { claimManager.setFlag(live, ClaimFlag.PISTON_CROSS_BORDER, it) }
+                response.getBoolean("entry_notify")?.let { claimManager.setFlag(live, ClaimFlag.ENTRY_NOTIFY, it) }
 
-                messages.sendRaw(p, "<green>Saved settings for claim [<white>${claim.name}</white>].</green>")
-                onReopenClaimDetail(p, claim)
+                messages.sendRaw(p, "<green>Saved settings for claim [<white>${messages.escape(live.name)}</white>].</green>")
+                onReopenClaimDetail(p, live)
             }, oneShotOptions()))
             .build()
 
@@ -161,6 +174,15 @@ internal class PaperClaimDialogs(
             .width(130)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
+                val live = claimManager.getClaimById(claim.id)
+                if (live == null) {
+                    messages.send(p, "not-in-claim")
+                    return@customClick
+                }
+                if (!live.hasPermission(p.uniqueId, ClaimPermission.MANAGE, isBypassing(p))) {
+                    messages.send(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                    return@customClick
+                }
                 val rawTarget = response.getText("target")?.trim().orEmpty()
                 if (rawTarget.isEmpty()) {
                     messages.sendRaw(p, "<red>Please enter a target player name.</red>")
@@ -178,7 +200,7 @@ internal class PaperClaimDialogs(
                     }
                     offline.uniqueId.toString()
                 }
-                claimManager.setTrust(claim, key, perm)
+                claimManager.setTrust(live, key, perm)
                 messages.send(p, "trust-updated", mapOf("target" to rawTarget, "level" to perm.displayName))
             }, oneShotOptions()))
             .build()
@@ -193,7 +215,7 @@ internal class PaperClaimDialogs(
                         .body(
                             listOf(
                                 DialogBody.plainMessage(
-                                    messages.renderRaw("<gray>Target Claim:</gray> <white>${claim.name}</white>")
+                                    messages.renderRaw("<gray>Target Claim:</gray> <white>${messages.escape(claim.name)}</white>")
                                 )
                             )
                         )
@@ -216,6 +238,15 @@ internal class PaperClaimDialogs(
             .width(150)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
+                val live = claimManager.getClaimById(claim.id)
+                if (live == null) {
+                    messages.send(p, "not-in-claim")
+                    return@customClick
+                }
+                if (live.ownerId != p.uniqueId && !isBypassing(p)) {
+                    messages.send(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                    return@customClick
+                }
                 val targetName = response.getText("target")?.trim().orEmpty()
                 if (targetName.isEmpty()) {
                     messages.sendRaw(p, "<red>Please enter a target player name.</red>")
@@ -226,7 +257,7 @@ internal class PaperClaimDialogs(
                     messages.send(p, "player-not-found", mapOf("target" to targetName))
                     return@customClick
                 }
-                claimManager.transferClaim(claim, offline.uniqueId)
+                claimManager.transferClaim(live, offline.uniqueId)
                 messages.send(p, "claim-transferred", mapOf("target" to (offline.name ?: targetName)))
             }, oneShotOptions()))
             .build()
@@ -241,7 +272,7 @@ internal class PaperClaimDialogs(
                         .body(
                             listOf(
                                 DialogBody.plainMessage(
-                                    messages.renderRaw("<yellow>Warning:</yellow> <gray>Ownership of <white>${claim.name}</white> and all its subclaims will be transferred.</gray>")
+                                    messages.renderRaw("<yellow>Warning:</yellow> <gray>Ownership of <white>${messages.escape(claim.name)}</white> and all its subclaims will be transferred.</gray>")
                                 )
                             )
                         )
@@ -271,9 +302,18 @@ internal class PaperClaimDialogs(
             .width(120)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
-                val newName = response.getText("name")?.trim()?.takeIf { it.isNotEmpty() } ?: subclaim.name
-                val isolate = response.getBoolean("inheritNothing") ?: subclaim.inheritNothing
-                claimManager.updateMetadata(subclaim, newName, subclaim.greeting, isolate)
+                val live = claimManager.getClaimById(subclaim.id)
+                if (live == null) {
+                    messages.send(p, "not-in-claim")
+                    return@customClick
+                }
+                if (!live.hasPermission(p.uniqueId, ClaimPermission.MANAGE, isBypassing(p))) {
+                    messages.send(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                    return@customClick
+                }
+                val newName = response.getText("name")?.trim()?.takeIf { it.isNotEmpty() } ?: live.name
+                val isolate = response.getBoolean("inheritNothing") ?: live.inheritNothing
+                claimManager.updateMetadata(live, newName, live.greeting, isolate)
                 messages.send(p, "subclaim-restricted", mapOf("state" to if (isolate) "Isolated" else "Inheriting"))
             }, oneShotOptions()))
             .build()
@@ -288,7 +328,7 @@ internal class PaperClaimDialogs(
                         .body(
                             listOf(
                                 DialogBody.plainMessage(
-                                    messages.renderRaw("<gray>Parent Claim:</gray> <white>${subclaim.parent?.name ?: "-"}</white>")
+                                    messages.renderRaw("<gray>Parent Claim:</gray> <white>${messages.escape(subclaim.parent?.name ?: "-")}</white>")
                                 )
                             )
                         )
@@ -324,6 +364,10 @@ internal class PaperClaimDialogs(
             .width(150)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
+                if (!p.hasPermission("claims.admin")) {
+                    messages.send(p, "no-permission")
+                    return@customClick
+                }
                 val targetName = response.getText("target")?.trim().orEmpty()
                 if (targetName.isEmpty()) return@customClick
                 val delta = response.getFloat("amount")?.toInt() ?: 0

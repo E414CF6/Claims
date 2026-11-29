@@ -92,7 +92,12 @@ class ClaimToolService(
         val existingAtClick = claimManager.getClaimAt(clicked)
 
         val corner1 = state.pendingCorner1
-        if (corner1 != null && corner1.world?.name == worldName) {
+        if (corner1 != null && corner1.world?.name != worldName) {
+            state.pendingCorner1 = null
+            state.resizingClaim = null
+            state.subdividingParent = null
+            bossBar.hide(player, MODE_BAR_KEY)
+        } else if (corner1 != null) {
             state.pendingCorner1 = null
             bossBar.hide(player, MODE_BAR_KEY)
 
@@ -123,6 +128,9 @@ class ClaimToolService(
             finishNewClaim(player, corner1, clicked, state.shovelMode, adminBypass)
             return
         }
+
+        state.resizingClaim = null
+        state.subdividingParent = null
 
         if (existingAtClick != null && state.shovelMode != ShovelMode.SUBDIVIDE) {
             if (isCorner(existingAtClick.bounds, clicked)) {
@@ -217,7 +225,7 @@ class ClaimToolService(
     private fun finishNewClaim(
         player: Player, c1: Location, c2: Location, mode: ShovelMode, adminBypass: Boolean
     ) {
-        val world = c1.world
+        val world = c1.world ?: return
         val ownerId = if (mode == ShovelMode.ADMIN && player.hasPermission("claims.admin")) null else player.uniqueId
         val bounds = BoundingBox.ofCorners(
             world.name, c1.blockX, world.minHeight, c1.blockZ, c2.blockX, world.maxHeight - 1, c2.blockZ
@@ -264,10 +272,18 @@ class ClaimToolService(
         player: Player, claim: Claim, oldCorner: Location, newCorner: Location, adminBypass: Boolean
     ) {
         val b = claim.bounds
-        val newMinX = if (oldCorner.blockX == b.minX) newCorner.blockX else b.minX
-        val newMaxX = if (oldCorner.blockX == b.maxX && oldCorner.blockX != b.minX) newCorner.blockX else b.maxX
-        val newMinZ = if (oldCorner.blockZ == b.minZ) newCorner.blockZ else b.minZ
-        val newMaxZ = if (oldCorner.blockZ == b.maxZ && oldCorner.blockZ != b.minZ) newCorner.blockZ else b.maxZ
+        val (newMinX, newMaxX) = if (b.minX == b.maxX && oldCorner.blockX == b.minX) {
+            minOf(b.minX, newCorner.blockX) to maxOf(b.maxX, newCorner.blockX)
+        } else {
+            (if (oldCorner.blockX == b.minX) newCorner.blockX else b.minX) to
+                    (if (oldCorner.blockX == b.maxX) newCorner.blockX else b.maxX)
+        }
+        val (newMinZ, newMaxZ) = if (b.minZ == b.maxZ && oldCorner.blockZ == b.minZ) {
+            minOf(b.minZ, newCorner.blockZ) to maxOf(b.maxZ, newCorner.blockZ)
+        } else {
+            (if (oldCorner.blockZ == b.minZ) newCorner.blockZ else b.minZ) to
+                    (if (oldCorner.blockZ == b.maxZ) newCorner.blockZ else b.maxZ)
+        }
 
         if (newMinX > newMaxX || newMinZ > newMaxZ) {
             reportFailure(player, ClaimResult.Failure(ClaimResult.Reason.TOO_SMALL))

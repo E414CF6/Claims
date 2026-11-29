@@ -20,6 +20,7 @@ data class RegisteredSubcommand(
     val permission: String?,
     val aliases: List<String>,
     val standaloneByDefault: Boolean = true,
+    val nonStandaloneAliases: Set<String> = emptySet(),
     val executor: SubcommandExecutor,
     val tabCompleter: SubcommandTabCompleter? = null,
 )
@@ -43,6 +44,7 @@ class CommandRegistry {
         permission: String? = null,
         aliases: Collection<String> = emptyList(),
         standaloneByDefault: Boolean = true,
+        nonStandaloneAliases: Collection<String> = emptyList(),
         tabCompleter: SubcommandTabCompleter? = null,
         executor: SubcommandExecutor,
     ) {
@@ -50,6 +52,9 @@ class CommandRegistry {
         val cleanAliases = aliases.map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.isNotEmpty() && it != key }
             .distinct()
+        val cleanNonStandalone = nonStandaloneAliases.map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
 
         subcommands[key] = RegisteredSubcommand(
             name = key,
@@ -57,6 +62,7 @@ class CommandRegistry {
             permission = permission,
             aliases = cleanAliases,
             standaloneByDefault = standaloneByDefault,
+            nonStandaloneAliases = cleanNonStandalone,
             executor = executor,
             tabCompleter = tabCompleter,
         )

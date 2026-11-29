@@ -5,6 +5,8 @@ import claims.core.locale.MessageService
 import claims.core.ui.DialogKit
 import claims.modules.claim.Claim
 import claims.modules.claim.ClaimManager
+import claims.modules.claim.ClaimPermission
+import claims.modules.claim.ClaimSessionStore
 import org.bukkit.entity.Player
 
 /**
@@ -15,12 +17,13 @@ class ClaimDialogs(
     private val configProvider: () -> ClaimsConfig,
     private val messages: MessageService,
     private val claimManager: ClaimManager,
+    private val sessions: ClaimSessionStore,
     private val dialogKit: DialogKit,
     private val menusProvider: () -> ClaimMenus,
 ) {
     private val paperBackend: PaperClaimDialogs? by lazy {
         if (dialogKit.supportsNativeDialogs) {
-            PaperClaimDialogs(configProvider, messages, claimManager) { player, claim ->
+            PaperClaimDialogs(configProvider, messages, claimManager, sessions) { player, claim ->
                 menusProvider().openClaimDetail(player, claim)
             }
         } else {
@@ -62,13 +65,24 @@ class ClaimDialogs(
             return
         }
         val next = !subclaim.inheritNothing
+        val safeName = messages.escape(subclaim.name)
         dialogKit.openConfirmationDialog(
             player,
             "<light_purple><bold>Toggle Subclaim Isolation</bold></light_purple>",
-            "<gray>Set <white>${subclaim.name}</white> isolation (inheritNothing) to <white>${if (next) "ON" else "OFF"}</white>?</gray>",
+            "<gray>Set <white>$safeName</white> isolation (inheritNothing) to <white>${if (next) "ON" else "OFF"}</white>?</gray>",
             "<green>Toggle</green>"
         ) { p ->
-            claimManager.updateMetadata(subclaim, subclaim.name, subclaim.greeting, next)
+            val live = claimManager.getClaimById(subclaim.id)
+            if (live == null) {
+                messages.send(p, "not-in-claim")
+                return@openConfirmationDialog
+            }
+            val bypass = sessions.state(p.uniqueId).adminBypass && p.hasPermission("claims.admin")
+            if (!live.hasPermission(p.uniqueId, ClaimPermission.MANAGE, bypass)) {
+                messages.send(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                return@openConfirmationDialog
+            }
+            claimManager.updateMetadata(live, live.name, live.greeting, next)
             messages.send(p, "subclaim-restricted", mapOf("state" to if (next) "Isolated" else "Inheriting"))
         }
     }

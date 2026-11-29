@@ -79,6 +79,10 @@ claims:
   # When true, portals generated without a player cause cannot form blocks inside claims.
   prevent-non-player-portals: true
 
+  # Allow non-admin players to teleport to owned/trusted claims by right-clicking in /claims list.
+  # Operators / players with claims.teleport permission can always use claim teleportation.
+  allow-claim-teleport: false
+
   # Optional automatic expiration of small claims owned by long-inactive players.
   unused-cleanup:
     # Enable periodic inactive claim cleanup (runs every 30 minutes).

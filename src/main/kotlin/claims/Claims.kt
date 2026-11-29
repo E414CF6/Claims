@@ -35,10 +35,10 @@ class Claims : JavaPlugin() {
         val pm = server.pluginManager
         pm.registerEvents(MenuListener(), this)
         pm.registerEvents(ctx.commandAliases, this)
-        ctx.actionBar.start()
 
         ctx.modules.register(claimModule)
         ctx.modules.enableAll()
+        ctx.actionBar.start()
 
         ctx.commandRegistry.clear()
         val rootExecutor = RootCommandExecutor(

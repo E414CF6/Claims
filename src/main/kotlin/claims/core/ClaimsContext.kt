@@ -47,7 +47,6 @@ class ClaimsContext(override val plugin: JavaPlugin) : CoreHost {
     override val customAliasPermissionPrefix: String = "claims.customalias."
     override val defaultCustomAliases: Map<String, List<String>> = linkedMapOf(
         "myclaims" to listOf("player: claims list"),
-        "claimsettings" to listOf("player: claims settings"),
         "claimhelp" to listOf(
             "msg: <aqua><bold>Claims Guide:</bold></aqua> <gray>Use <white>/cl</white> for the dashboard or <white>/claim</white> to protect your land.</gray>"
         ),

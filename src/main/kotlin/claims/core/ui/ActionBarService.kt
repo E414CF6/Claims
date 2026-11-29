@@ -44,6 +44,7 @@ class ActionBarService(
 ) {
     private val states = ConcurrentHashMap<UUID, PlayerActionBarState>()
     private val providers = CopyOnWriteArrayList<HudProvider>()
+    private val tickHooks = ConcurrentHashMap<String, (Player) -> Unit>()
     private var task: TaskHandle? = null
 
     fun registerHudProvider(id: String, priority: Int, render: (Player) -> Component?) {
@@ -54,6 +55,15 @@ class ActionBarService(
 
     fun unregisterHudProvider(id: String) {
         providers.removeIf { it.id == id }
+    }
+
+    /** Registers a per-player background tick hook that runs even when ActionBar HUD rendering is muted. */
+    fun registerTickHook(id: String, hook: (Player) -> Unit) {
+        tickHooks[id] = hook
+    }
+
+    fun unregisterTickHook(id: String) {
+        tickHooks.remove(id)
     }
 
     fun isHudEnabled(uuid: UUID): Boolean =
@@ -70,11 +80,11 @@ class ActionBarService(
     fun start() {
         stop()
         val cfg = settingsProvider()
-        if (!cfg.enabled) return
+        if (!cfg.enabled && tickHooks.isEmpty()) return
         task = scheduler.runGlobalTimer(cfg.refreshTicks, cfg.refreshTicks) {
             for (player in Bukkit.getOnlinePlayers()) {
                 scheduler.runForEntity(player) {
-                    tickPlayer(player)
+                    if (player.isOnline) tickPlayer(player)
                 }
             }
         }
@@ -103,6 +113,9 @@ class ActionBarService(
     }
 
     fun tickPlayer(player: Player) {
+        for (hook in tickHooks.values) {
+            hook(player)
+        }
         val cfg = settingsProvider()
         if (!cfg.enabled) return
         val st = states.computeIfAbsent(player.uniqueId) { PlayerActionBarState() }

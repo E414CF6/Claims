@@ -46,13 +46,15 @@ object SpecializedCommandExecutor {
             if (delayTicks != null) {
                 val nextIdx = i
                 if (nextIdx >= lines.size) return
-                if (player != null && player.isOnline) {
+                if (player != null) {
+                    if (!player.isOnline) return
                     host.scheduler.runForEntityDelayed(player, delayTicks) {
+                        if (!player.isOnline) return@runForEntityDelayed
                         executeFromIndex(host, lines, nextIdx, player, extraPlaceholders)
                     }
                 } else {
                     host.scheduler.runGlobalDelayed(delayTicks) {
-                        executeFromIndex(host, lines, nextIdx, player, extraPlaceholders)
+                        executeFromIndex(host, lines, nextIdx, null, extraPlaceholders)
                     }
                 }
                 return

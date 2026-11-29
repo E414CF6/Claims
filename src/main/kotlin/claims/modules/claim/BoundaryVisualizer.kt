@@ -4,6 +4,7 @@ import claims.core.config.ClaimsConfig
 import claims.core.scheduler.PluginScheduler
 import claims.core.scheduler.TaskHandle
 import org.bukkit.*
+import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
@@ -16,9 +17,14 @@ class BoundaryVisualizer(
     private val scheduler: PluginScheduler,
     private val configProvider: () -> ClaimsConfig
 ) {
+    private data class MarkerBlock(
+        val location: Location,
+        val originalData: BlockData?,
+    )
+
     private data class ActiveVisualization(
-        val locations: List<Location>,
-        val task: TaskHandle?
+        val markers: List<MarkerBlock>,
+        val task: TaskHandle?,
     )
 
     private val active = ConcurrentHashMap<UUID, ActiveVisualization>()
@@ -34,16 +40,19 @@ class BoundaryVisualizer(
         edgeMaterial: Material = Material.GLOWSTONE
     ) {
         clear(player)
-        val world = Bukkit.getWorld(bounds.worldName) ?: return
+        val world = runCatching { Bukkit.getWorld(bounds.worldName) }.getOrNull() ?: return
         val points = collectPerimeterPoints(world, bounds, player.location.blockY)
         if (points.isEmpty()) return
 
-        val changed = ArrayList<Location>(points.size)
+        val markers = ArrayList<MarkerBlock>(points.size)
         for ((loc, isCorner) in points) {
             val mat = if (isCorner) cornerMaterial else edgeMaterial
+            val original = runCatching {
+                if (world.isChunkLoaded(loc.blockX shr 4, loc.blockZ shr 4)) loc.block.blockData else null
+            }.getOrNull()
             runCatching {
                 player.sendBlockChange(loc, mat.createBlockData())
-                changed.add(loc)
+                markers.add(MarkerBlock(loc, original))
             }
         }
 
@@ -61,23 +70,32 @@ class BoundaryVisualizer(
         val task = scheduler.runForEntityDelayed(player, durationTicks) {
             clear(player)
         }
-        active[player.uniqueId] = ActiveVisualization(changed, task)
+        active[player.uniqueId] = ActiveVisualization(markers, task)
     }
 
     fun clear(player: Player) {
         val prev = active.remove(player.uniqueId) ?: return
         prev.task?.cancel()
         if (!player.isOnline) return
-        for (loc in prev.locations) {
-            runCatching {
-                player.sendBlockChange(loc, loc.block.blockData)
+        for (marker in prev.markers) {
+            val loc = marker.location
+            val original = marker.originalData
+            if (original != null) {
+                runCatching { player.sendBlockChange(loc, original) }
+            } else if (loc.world != null) {
+                scheduler.runAtLocation(loc) {
+                    if (player.isOnline && loc.world.isChunkLoaded(loc.blockX shr 4, loc.blockZ shr 4)) {
+                        runCatching { player.sendBlockChange(loc, loc.block.blockData) }
+                    }
+                }
             }
         }
     }
 
     fun clearAll() {
         for (uuid in active.keys.toList()) {
-            Bukkit.getPlayer(uuid)?.let { clear(it) } ?: active.remove(uuid)?.task?.cancel()
+            runCatching { Bukkit.getPlayer(uuid) }.getOrNull()?.let { clear(it) }
+                ?: active.remove(uuid)?.task?.cancel()
         }
     }
 
@@ -90,9 +108,13 @@ class BoundaryVisualizer(
         val step = maxOf(1, maxOf(bounds.width, bounds.length) / 24)
 
         fun surfaceAt(x: Int, z: Int): Location {
-            // Guarded with runCatching so Folia cross-region perimeter lookups safely fall back to refY.
+            // Guarded with isChunkLoaded and runCatching so Paper avoids sync chunk loads and Folia cross-region lookups fall back to refY.
             val y = runCatching {
-                world.getHighestBlockYAt(x, z).coerceIn(world.minHeight, world.maxHeight - 1)
+                if (world.isChunkLoaded(x shr 4, z shr 4)) {
+                    world.getHighestBlockYAt(x, z).coerceIn(world.minHeight, world.maxHeight - 1)
+                } else {
+                    refY.coerceIn(world.minHeight, world.maxHeight - 1)
+                }
             }.getOrElse {
                 refY.coerceIn(world.minHeight, world.maxHeight - 1)
             }

@@ -130,14 +130,14 @@ data class BoundingBox(
  */
 class Claim(
     val id: Long,
-    var parentId: Long? = null,
-    var ownerId: UUID?,
-    var bounds: BoundingBox,
-    var inheritNothing: Boolean = false,
-    var name: String = "Claim #$id",
-    var greeting: String? = null,
+    @Volatile var parentId: Long? = null,
+    @Volatile var ownerId: UUID?,
+    @Volatile var bounds: BoundingBox,
+    @Volatile var inheritNothing: Boolean = false,
+    @Volatile var name: String = "Claim #$id",
+    @Volatile var greeting: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    var updatedAt: Long = createdAt
+    @Volatile var updatedAt: Long = createdAt
 ) {
     val trusts: ConcurrentHashMap<String, ClaimPermission> = ConcurrentHashMap()
     val flags: ConcurrentHashMap<ClaimFlag, Boolean> = ConcurrentHashMap()
@@ -155,8 +155,13 @@ class Claim(
         return runCatching { Bukkit.getOfflinePlayer(id).name }.getOrNull() ?: shortId
     }
 
-    fun flag(flag: ClaimFlag, defaults: Map<ClaimFlag, Boolean> = emptyMap()): Boolean =
-        flags[flag] ?: parent?.flags?.get(flag) ?: defaults[flag] ?: (flag == ClaimFlag.ENTRY_NOTIFY)
+    fun flag(flag: ClaimFlag, defaults: Map<ClaimFlag, Boolean> = emptyMap()): Boolean {
+        flags[flag]?.let { return it }
+        if (!inheritNothing) {
+            parent?.flags?.get(flag)?.let { return it }
+        }
+        return defaults[flag] ?: (flag == ClaimFlag.ENTRY_NOTIFY)
+    }
 
     fun contains(loc: Location): Boolean {
         val world = loc.world ?: return false
@@ -190,9 +195,9 @@ class Claim(
 
 data class PlayerClaimData(
     val uuid: UUID,
-    var accruedBlocks: Int,
-    var bonusBlocks: Int,
-    var lastActiveAt: Long = System.currentTimeMillis()
+    @Volatile var accruedBlocks: Int,
+    @Volatile var bonusBlocks: Int,
+    @Volatile var lastActiveAt: Long = System.currentTimeMillis()
 ) {
     fun totalBlocks(maxAccrued: Int): Int = accruedBlocks.coerceAtMost(maxAccrued) + bonusBlocks
 }

@@ -27,6 +27,8 @@ import org.bukkit.event.world.PortalCreateEvent
 import org.bukkit.event.world.StructureGrowEvent
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.InventoryHolder
+import org.bukkit.potion.PotionEffect
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 
@@ -104,29 +106,11 @@ class ProtectionListener(
 
     @EventHandler(priority = EventPriority.HIGH)
     fun onPlayerInteract(event: PlayerInteractEvent) {
-        if (event.hand != EquipmentSlot.HAND) return
         val player = event.player
-        val cfg = configProvider()
-        val heldType = player.inventory.itemInMainHand.type
-
-        if (event.action == Action.RIGHT_CLICK_BLOCK) {
-            val clickedBlock = event.clickedBlock
-            if (clickedBlock != null && heldType == cfg.claimTool) {
-                event.isCancelled = true
-                toolService.handleShovelRightClick(player, clickedBlock.location)
-                return
-            }
-            if (clickedBlock != null && heldType == cfg.inspectTool) {
-                event.isCancelled = true
-                toolService.handleInspectStick(player, clickedBlock.location)
-                return
-            }
-        }
-
-        if (event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY) return
-        val block = event.clickedBlock ?: return
+        val block = event.clickedBlock
 
         if (event.action == Action.PHYSICAL) {
+            if (event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY || block == null) return
             if (block.type == Material.FARMLAND ||
                 block.type == Material.TURTLE_EGG ||
                 block.type == Material.SNIFFER_EGG
@@ -142,9 +126,27 @@ class ProtectionListener(
             return
         }
 
-        if (event.action != Action.RIGHT_CLICK_BLOCK) return
+        if (event.hand != EquipmentSlot.HAND && event.hand != EquipmentSlot.OFF_HAND) return
+        val cfg = configProvider()
 
-        val required = classifyBlockInteraction(block) ?: return
+        if (event.action == Action.RIGHT_CLICK_BLOCK && event.hand == EquipmentSlot.HAND && block != null) {
+            val mainHandType = player.inventory.itemInMainHand.type
+            if (mainHandType == cfg.claimTool && player.hasPermission("claims.claim")) {
+                event.isCancelled = true
+                toolService.handleShovelRightClick(player, block.location)
+                return
+            }
+            if (mainHandType == cfg.inspectTool && player.hasPermission("claims.use")) {
+                event.isCancelled = true
+                toolService.handleInspectStick(player, block.location)
+                return
+            }
+        }
+
+        if (event.useInteractedBlock() == org.bukkit.event.Event.Result.DENY) return
+        if (block == null || event.action != Action.RIGHT_CLICK_BLOCK) return
+
+        val required = classifyBlockInteraction(block) ?: classifyToolInteraction(block, event.item?.type) ?: return
         if (!checkPermission(player, block.location, required)) {
             event.isCancelled = true
         }
@@ -176,15 +178,26 @@ class ProtectionListener(
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onInventoryMoveItem(event: InventoryMoveItemEvent) {
-        val srcLoc = (event.source.holder as? BlockInventoryHolder)?.block?.location ?: return
+        val srcLoc = inventoryHolderLocation(event.source.holder) ?: return
         if (!isWorldActive(srcLoc.world?.name)) return
-        val dstLoc = (event.destination.holder as? BlockInventoryHolder)?.block?.location ?: return
-        val srcClaim = claimManager.getTopLevelClaimAt(srcLoc.world.name, srcLoc.blockX, srcLoc.blockZ) ?: return
-        val dstClaim = claimManager.getTopLevelClaimAt(dstLoc.world.name, dstLoc.blockX, dstLoc.blockZ)
-        if (dstClaim == null || dstClaim.id != srcClaim.id) {
-            if (dstClaim?.ownerId != srcClaim.ownerId || srcClaim.ownerId == null) {
+        val dstLoc = inventoryHolderLocation(event.destination.holder) ?: return
+        val srcClaim = claimManager.getClaimAt(srcLoc) ?: return
+        val dstClaim = claimManager.getClaimAt(dstLoc)
+        if (dstClaim == null) {
+            event.isCancelled = true
+            return
+        }
+        if (dstClaim.id == srcClaim.id) return
+        val srcTop = srcClaim.parent ?: srcClaim
+        val dstTop = dstClaim.parent ?: dstClaim
+        if (srcTop.id != dstTop.id) {
+            if (dstTop.ownerId != srcTop.ownerId || srcTop.ownerId == null) {
                 event.isCancelled = true
             }
+            return
+        }
+        if (srcClaim.inheritNothing || dstClaim.inheritNothing) {
+            event.isCancelled = true
         }
     }
 
@@ -245,8 +258,8 @@ class ProtectionListener(
     fun onPlayerPortal(event: PlayerPortalEvent) {
         val player = event.player
         val from = event.from.clone()
-        val to = event.to
-        if (!isWorldActive(to.world?.name)) return
+        val to: Location? = event.to
+        if (to == null || !isWorldActive(to.world?.name)) return
         val destClaim = claimManager.getClaimAt(to) ?: return
         if (destClaim.hasPermission(player.uniqueId, ClaimPermission.ACCESS, isBypassing(player))) return
 
@@ -283,8 +296,8 @@ class ProtectionListener(
                 scheduler.runForEntityDelayed(player, 80L) {
                     if (player.isOnline && player.location.block.type == Material.NETHER_PORTAL) {
                         scheduler.runAtLocation(probeLoc) {
-                            val safeY = (player.world.getHighestBlockYAt(safeX, safeZ) + 1).toDouble()
-                            val safeLoc = Location(player.world, safeX + 0.5, safeY, safeZ + 0.5)
+                            val safeLoc = findSafeTeleportLocation(player.world, safeX, safeZ, player.location.blockY)
+                                ?: return@runAtLocation
                             player.teleportAsync(safeLoc)
                             messages.send(player, "portal-trap-rescued")
                         }
@@ -297,7 +310,7 @@ class ProtectionListener(
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onPlayerFish(event: PlayerFishEvent) {
         val caught = event.caught ?: return
-        if (caught is Monster) return
+        if (caught is Enemy) return
         if (!checkPermission(event.player, caught.location, ClaimPermission.CONTAINER)) {
             event.isCancelled = true
         }
@@ -311,15 +324,81 @@ class ProtectionListener(
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onUnleashEntity(event: PlayerUnleashEntityEvent) {
+        if (!checkPermission(event.player, event.entity.location, ClaimPermission.CONTAINER)) {
+            event.isCancelled = true
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onEntityPlace(event: EntityPlaceEvent) {
+        val player = event.player ?: return
+        if (!checkPermission(player, event.block.location, ClaimPermission.BUILD)) {
+            event.isCancelled = true
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onBlockFertilize(event: BlockFertilizeEvent) {
+        if (!isWorldActive(event.block.world.name)) return
+        val player = event.player
+        if (player != null) {
+            if (!checkPermission(player, event.block.location, ClaimPermission.BUILD)) {
+                event.isCancelled = true
+                return
+            }
+            event.blocks.removeIf { blockState ->
+                val claim = claimManager.getClaimAt(blockState.location) ?: return@removeIf false
+                !claim.hasPermission(player.uniqueId, ClaimPermission.BUILD, isBypassing(player))
+            }
+        } else {
+            val sourceClaim = claimManager.getTopLevelClaimAt(event.block.world.name, event.block.x, event.block.z)
+            event.blocks.removeIf { blockState ->
+                val targetClaim = claimManager.getTopLevelClaimAt(event.block.world.name, blockState.x, blockState.z)
+                targetClaim != null && targetClaim.id != sourceClaim?.id &&
+                    (sourceClaim?.ownerId == null || sourceClaim.ownerId != targetClaim.ownerId)
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onEntityInteract(event: EntityInteractEvent) {
+        val entity = event.entity
+        if (entity is Player) return
+        if (!isWorldActive(event.block.world.name)) return
+        val claim = claimManager.getClaimAt(event.block.location) ?: return
+
+        if (entity is Projectile) {
+            val shooter = entity.shooter as? Player
+            if (shooter != null) {
+                val required = if (event.block.type in PHYSICAL_BUILD_BLOCKS) {
+                    ClaimPermission.BUILD
+                } else {
+                    ClaimPermission.ACCESS
+                }
+                if (!claim.hasPermission(shooter.uniqueId, required, isBypassing(shooter))) {
+                    actionBar.sendDenial(shooter, required.denialKey, mapOf("owner" to claim.ownerName()))
+                    event.isCancelled = true
+                }
+                return
+            }
+        }
+
+        if (event.block.type in PHYSICAL_BUILD_BLOCKS &&
+            !claim.flag(ClaimFlag.MOB_GRIEFING, configProvider().defaultFlags)
+        ) {
+            event.isCancelled = true
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onPotionSplash(event: PotionSplashEvent) {
         val thrower = event.potion.shooter as? Player ?: return
-        val hasHarmful = event.potion.effects.any { effect ->
-            effect.type.key().value().lowercase() in HARMFUL_EFFECT_KEYS
-        }
+        val hasHarmful = event.potion.effects.any { isHarmfulEffect(it) }
         if (!hasHarmful) return
         val cfg = configProvider()
         for (entity in event.affectedEntities) {
-            if (entity is Monster) continue
+            if (entity is Enemy) continue
             if (!isWorldActive(entity.world.name)) continue
             val claim = claimManager.getClaimAt(entity.location) ?: continue
             if (entity is Player && entity.uniqueId != thrower.uniqueId) {
@@ -330,6 +409,28 @@ class ProtectionListener(
                 if (!claim.hasPermission(thrower.uniqueId, ClaimPermission.CONTAINER, isBypassing(thrower))) {
                     event.setIntensity(entity, 0.0)
                 }
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onAreaEffectCloudApply(event: AreaEffectCloudApplyEvent) {
+        val thrower = event.entity.source as? Player ?: return
+        val cloud = event.entity
+        val hasHarmful = cloud.customEffects.any { isHarmfulEffect(it) } ||
+            runCatching { cloud.basePotionType?.potionEffects?.any { isHarmfulEffect(it) } == true }.getOrDefault(false)
+        if (!hasHarmful) return
+        val cfg = configProvider()
+        event.affectedEntities.removeIf { entity ->
+            if (entity is Enemy) return@removeIf false
+            if (!isWorldActive(entity.world.name)) return@removeIf false
+            val claim = claimManager.getClaimAt(entity.location) ?: return@removeIf false
+            if (entity is Player && entity.uniqueId != thrower.uniqueId) {
+                !claim.flag(ClaimFlag.PVP, cfg.defaultFlags) && !isBypassing(thrower)
+            } else if (entity !is Player) {
+                !claim.hasPermission(thrower.uniqueId, ClaimPermission.CONTAINER, isBypassing(thrower))
+            } else {
+                false
             }
         }
     }
@@ -439,7 +540,7 @@ class ProtectionListener(
             }
         }
 
-        if (target !is Monster && target !is Player) {
+        if (target !is Enemy && target !is Player) {
             if (attacker != null) {
                 if (!checkPermission(attacker, target.location, ClaimPermission.CONTAINER)) {
                     event.isCancelled = true
@@ -482,8 +583,14 @@ class ProtectionListener(
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onEntityChangeBlock(event: EntityChangeBlockEvent) {
         val entity = event.entity
-        if (entity is Player || entity is FallingBlock) return
+        if (entity is FallingBlock) return
         if (!isWorldActive(event.block.world.name)) return
+        if (entity is Player) {
+            if (!checkPermission(entity, event.block.location, ClaimPermission.BUILD)) {
+                event.isCancelled = true
+            }
+            return
+        }
         val claim = claimManager.getClaimAt(event.block.location) ?: return
         if (entity is Projectile) {
             val shooter = entity.shooter as? Player
@@ -601,20 +708,70 @@ class ProtectionListener(
         }
     }
 
-    private fun resolvePlayerDamager(entity: Entity?): Player? = when (entity) {
-        is Player -> entity
-        is Projectile -> entity.shooter as? Player
+    private fun resolvePlayerDamager(entity: Entity?, depth: Int = 0): Player? {
+        if (depth > 3) return null
+        return when (entity) {
+            is Player -> entity
+            is Projectile -> entity.shooter as? Player
+            is TNTPrimed -> resolvePlayerDamager(entity.source, depth + 1)
+            else -> null
+        }
+    }
+
+    private fun inventoryHolderLocation(holder: InventoryHolder?): Location? = when (holder) {
+        is BlockInventoryHolder -> holder.block.location
+        is Entity -> holder.location
         else -> null
     }
+
+    internal fun isHarmfulEffectKey(key: String): Boolean =
+        key.lowercase() in HARMFUL_EFFECT_KEYS
+
+    private fun isHarmfulEffect(effect: PotionEffect): Boolean {
+        if (isHarmfulEffectKey(effect.type.key().value())) return true
+        return runCatching {
+            val cat = runCatching { effect.type.javaClass.getMethod("getEffectCategory").invoke(effect.type) }
+                .getOrNull()
+                ?: runCatching { effect.type.javaClass.getMethod("getCategory").invoke(effect.type) }.getOrNull()
+            cat?.toString()?.equals("HARMFUL", ignoreCase = true) == true
+        }.getOrDefault(false)
+    }
+
+    private fun hasServerTags(): Boolean {
+        val srv: org.bukkit.Server? = runCatching { org.bukkit.Bukkit.getServer() }.getOrNull()
+        return srv != null
+    }
+
+    private fun isBedBlock(type: Material): Boolean =
+        if (hasServerTags()) Tag.BEDS.isTagged(type) else type.name.endsWith("_BED")
+
+    private fun isDoorBlock(type: Material): Boolean =
+        if (hasServerTags()) Tag.DOORS.isTagged(type) else type.name.endsWith("_DOOR")
+
+    private fun isTrapdoorBlock(type: Material): Boolean =
+        if (hasServerTags()) Tag.TRAPDOORS.isTagged(type) else type.name.endsWith("_TRAPDOOR")
+
+    private fun isFenceGateBlock(type: Material): Boolean =
+        if (hasServerTags()) Tag.FENCE_GATES.isTagged(type) else type.name.endsWith("_FENCE_GATE")
+
+    private fun isButtonBlock(type: Material): Boolean =
+        if (hasServerTags()) Tag.BUTTONS.isTagged(type) else type.name.endsWith("_BUTTON")
+
+    private fun isCandleBlock(type: Material): Boolean =
+        if (hasServerTags()) Tag.CANDLES.isTagged(type) || Tag.CANDLE_CAKES.isTagged(type)
+        else type.name.endsWith("CANDLE") || type.name.endsWith("CANDLE_CAKE")
+
+    private fun isLogBlock(type: Material): Boolean =
+        if (hasServerTags()) Tag.LOGS.isTagged(type) else type.name.endsWith("_LOG") || type.name.endsWith("_WOOD")
 
     private fun classifyBlockInteraction(block: Block): ClaimPermission? {
         val type = block.type
         if (block.state is BlockInventoryHolder) return ClaimPermission.CONTAINER
         if (type == Material.ENDER_CHEST) return null
-        if (Tag.BEDS.isTagged(type) || Tag.DOORS.isTagged(type) || Tag.TRAPDOORS.isTagged(type) ||
-            Tag.FENCE_GATES.isTagged(type) || Tag.BUTTONS.isTagged(type) ||
+        if (isBedBlock(type) || isDoorBlock(type) || isTrapdoorBlock(type) ||
+            isFenceGateBlock(type) || isButtonBlock(type) ||
             type == Material.LEVER || type == Material.REPEATER || type == Material.COMPARATOR ||
-            type == Material.DAYLIGHT_DETECTOR || type == Material.NOTE_BLOCK
+            type == Material.DAYLIGHT_DETECTOR || type == Material.NOTE_BLOCK || type == Material.BELL
         ) {
             return ClaimPermission.ACCESS
         }
@@ -627,14 +784,58 @@ class ProtectionListener(
             type == Material.RESPAWN_ANCHOR || type == Material.BEEHIVE || type == Material.BEE_NEST ||
             type == Material.CAVE_VINES || type == Material.CAVE_VINES_PLANT ||
             type == Material.CAKE || type == Material.DECORATED_POT || type == Material.CHISELED_BOOKSHELF ||
-            type == Material.DRAGON_EGG || Tag.CANDLES.isTagged(type) || Tag.CANDLE_CAKES.isTagged(type)
+            type == Material.DRAGON_EGG || isCandleBlock(type)
         ) {
             return ClaimPermission.CONTAINER
         }
         return null
     }
 
+    private fun classifyToolInteraction(block: Block, itemType: Material?): ClaimPermission? {
+        if (itemType == null || itemType == Material.AIR) return null
+        val itemName = itemType.name
+        val blockType = block.type
+        val blockName = blockType.name
+        return when {
+            itemName.endsWith("_AXE") && (isLogBlock(blockType) || blockType == Material.BAMBOO_BLOCK ||
+                blockName.contains("COPPER") || blockName.contains("SIGN")) -> ClaimPermission.BUILD
+            itemName.endsWith("_HOE") && blockType in TILLABLE_BLOCKS -> ClaimPermission.BUILD
+            itemName.endsWith("_SHOVEL") && (blockType in TILLABLE_BLOCKS ||
+                blockType == Material.CAMPFIRE || blockType == Material.SOUL_CAMPFIRE) -> ClaimPermission.BUILD
+            itemType == Material.HONEYCOMB && (blockName.contains("COPPER") || blockName.contains("SIGN")) ->
+                ClaimPermission.BUILD
+            itemType == Material.SHEARS && blockType == Material.PUMPKIN -> ClaimPermission.BUILD
+            itemType == Material.BRUSH && (blockType == Material.SUSPICIOUS_SAND ||
+                blockType == Material.SUSPICIOUS_GRAVEL) -> ClaimPermission.BUILD
+            itemType == Material.BONE_MEAL -> ClaimPermission.BUILD
+            (itemType == Material.INK_SAC || itemType == Material.GLOW_INK_SAC || itemName.endsWith("_DYE")) &&
+                blockName.contains("SIGN") -> ClaimPermission.BUILD
+            itemType == Material.FLINT_AND_STEEL || itemType == Material.FIRE_CHARGE -> ClaimPermission.BUILD
+            itemType == Material.END_CRYSTAL || itemType == Material.ARMOR_STAND ||
+                itemName.endsWith("_SPAWN_EGG") || itemName.endsWith("_BOAT") ||
+                itemName.endsWith("_CHEST_BOAT") || itemName.endsWith("_RAFT") ||
+                itemName.endsWith("MINECART") -> ClaimPermission.BUILD
+            else -> null
+        }
+    }
+
     companion object {
+        private val PHYSICAL_BUILD_BLOCKS = setOf(
+            Material.FARMLAND,
+            Material.TURTLE_EGG,
+            Material.SNIFFER_EGG,
+        )
+
+        private val TILLABLE_BLOCKS = setOf(
+            Material.DIRT,
+            Material.GRASS_BLOCK,
+            Material.COARSE_DIRT,
+            Material.ROOTED_DIRT,
+            Material.DIRT_PATH,
+            Material.MYCELIUM,
+            Material.PODZOL,
+        )
+
         private val HARMFUL_EFFECT_KEYS = setOf(
             "poison",
             "instant_damage",
@@ -644,7 +845,21 @@ class ProtectionListener(
             "slow",
             "weakness",
             "mining_fatigue",
-            "slow_digging"
+            "slow_digging",
+            "blindness",
+            "darkness",
+            "hunger",
+            "nausea",
+            "confusion",
+            "levitation",
+            "bad_omen",
+            "raid_omen",
+            "trial_omen",
+            "unluck",
+            "oozing",
+            "weaving",
+            "wind_charged",
+            "infested",
         )
     }
 }

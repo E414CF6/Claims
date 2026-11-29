@@ -50,7 +50,7 @@ class ClaimMenus(
                     "<gray>Owned Claims:</gray> <white>${myClaims.size}</white>",
                     "<gray>Used Blocks:</gray> <white>$used</white>",
                     "<gray>Available Blocks:</gray> <green>$available</green>",
-                    "<gray>Current Location:</gray> <white>${currentClaim?.name ?: "Wilderness"}</white>"
+                    "<gray>Current Location:</gray> <white>${messages.escape(currentClaim?.name ?: "Wilderness")}</white>"
                 ),
                 messages,
             )
@@ -73,7 +73,7 @@ class ClaimMenus(
 
         val currentDesc = if (currentClaim != null) {
             listOf(
-                "<gray>Standing in:</gray> <white>${currentClaim.name}</white>",
+                "<gray>Standing in:</gray> <white>${messages.escape(currentClaim.name)}</white>",
                 "<yellow>Click to manage settings & trusts</yellow>"
             )
         } else {
@@ -246,34 +246,42 @@ class ClaimMenus(
             MenuWindow(messages.renderRaw("<aqua><bold>My Claims (${safePage + 1}/$totalPages)</bold></aqua>"), 6)
         window.fillBorder(Material.BLACK_STAINED_GLASS_PANE)
 
+        val allowTp = canTeleport(player)
         val slice = all.drop(safePage * pageSize).take(pageSize)
         slice.forEachIndexed { idx, claim ->
             val slot = MenuWindow.CONTENT_SLOTS[idx]
             val isOwner = claim.ownerId == player.uniqueId
             val mat =
                 if (claim.isAdminClaim) Material.BEACON else if (isOwner) Material.EMERALD_BLOCK else Material.GOLD_BLOCK
+            val lore = buildList {
+                add("<gray>Owner:</gray> <white>${messages.escape(claim.ownerName())}</white>")
+                add("<gray>World:</gray> <white>${messages.escape(claim.bounds.worldName)}</white>")
+                add("<gray>Bounds:</gray> <white>(${claim.bounds.minX}, ${claim.bounds.minZ}) ~ (${claim.bounds.maxX}, ${claim.bounds.maxZ})</white>")
+                add("<gray>Size:</gray> <white>${claim.bounds.width}×${claim.bounds.length} (${claim.bounds.area} blocks)</white>")
+                add("<gray>Subclaims:</gray> <white>${claim.children.size}</white>")
+                add("")
+                add("<yellow>Left-click: Manage details & trusts</yellow>")
+                if (allowTp) {
+                    add("<aqua>Right-click: Visualize & Teleport</aqua>")
+                } else {
+                    add("<aqua>Right-click: Visualize boundary</aqua>")
+                }
+            }
             window.set(
                 slot,
                 MenuItems.item(
                     mat,
-                    "<aqua>${claim.name}</aqua> <dark_gray>#${claim.id}</dark_gray>",
-                    listOf(
-                        "<gray>Owner:</gray> <white>${claim.ownerName()}</white>",
-                        "<gray>World:</gray> <white>${claim.bounds.worldName}</white>",
-                        "<gray>Bounds:</gray> <white>(${claim.bounds.minX}, ${claim.bounds.minZ}) ~ (${claim.bounds.maxX}, ${claim.bounds.maxZ})</white>",
-                        "<gray>Size:</gray> <white>${claim.bounds.width}×${claim.bounds.length} (${claim.bounds.area} blocks)</white>",
-                        "<gray>Subclaims:</gray> <white>${claim.children.size}</white>",
-                        "",
-                        "<yellow>Left-click: Manage details & trusts</yellow>",
-                        "<aqua>Right-click: Visualize & Teleport</aqua>"
-                    ),
+                    "<aqua>${messages.escape(claim.name)}</aqua> <dark_gray>#${claim.id}</dark_gray>",
+                    lore,
                     messages,
                 )
             ) { click ->
                 if (click.clickType == ClickType.RIGHT) {
                     click.player.closeInventory()
                     visualizer.showClaim(click.player, claim)
-                    teleportToClaimCenter(click.player, claim)
+                    if (canTeleport(click.player)) {
+                        teleportToClaimCenter(click.player, claim)
+                    }
                 } else {
                     openClaimDetail(click.player, claim)
                 }
@@ -306,7 +314,8 @@ class ClaimMenus(
     }
 
     fun openClaimDetail(player: Player, claim: Claim) {
-        val window = MenuWindow(messages.renderRaw("<aqua><bold>Claim: ${claim.name}</bold></aqua>"), 3)
+        val safeClaimName = messages.escape(claim.name)
+        val window = MenuWindow(messages.renderRaw("<aqua><bold>Claim: $safeClaimName</bold></aqua>"), 3)
         window.fillBorder(Material.GRAY_STAINED_GLASS_PANE)
 
         val adminBypass = sessions.state(player.uniqueId).adminBypass && player.hasPermission("claims.admin")
@@ -331,20 +340,34 @@ class ClaimMenus(
         val dialogTag = if (dialogKit.supportsNativeDialogs) " (Dialog)" else ""
 
         if (canManage) {
+            val settingsTitle = if (claim.isSubclaim) {
+                "<light_purple><bold>Subclaim Settings$dialogTag</bold></light_purple>"
+            } else {
+                "<aqua><bold>Claim Name & Flags$dialogTag</bold></aqua>"
+            }
+            val settingsLore = if (claim.isSubclaim) {
+                listOf("<gray>Edit subclaim name and parent inheritance isolation.")
+            } else {
+                listOf(
+                    "<gray>Edit PvP, explosions, fire spread, mob griefing,",
+                    "<gray>pistons, and greeting message."
+                )
+            }
             window.set(
                 11,
                 MenuItems.item(
                     Material.WRITABLE_BOOK,
-                    "<aqua><bold>Claim Name & Flags$dialogTag</bold></aqua>",
-                    listOf(
-                        "<gray>Edit PvP, explosions, fire spread, mob griefing,",
-                        "<gray>pistons, and greeting message."
-                    ),
+                    settingsTitle,
+                    settingsLore,
                     messages,
                 )
             ) { click ->
                 click.player.closeInventory()
-                claimDialogsProvider().openClaimSettingsDialog(click.player, claim)
+                if (claim.isSubclaim) {
+                    claimDialogsProvider().openSubclaimSettingsDialog(click.player, claim)
+                } else {
+                    claimDialogsProvider().openClaimSettingsDialog(click.player, claim)
+                }
             }
         }
 
@@ -365,18 +388,23 @@ class ClaimMenus(
             }
         }
 
+        val allowTp = canTeleport(player)
         window.set(
             14,
             MenuItems.item(
                 Material.GLOWSTONE,
-                "<yellow><bold>Visualize & Teleport</bold></yellow>",
-                listOf("<gray>Left-click: Show boundary", "<aqua>Right-click: Teleport to center</aqua>"),
+                if (allowTp) "<yellow><bold>Visualize & Teleport</bold></yellow>" else "<yellow><bold>Visualize Boundary</bold></yellow>",
+                if (allowTp) {
+                    listOf("<gray>Left-click: Show boundary", "<aqua>Right-click: Teleport to center</aqua>")
+                } else {
+                    listOf("<gray>Click: Show boundary")
+                },
                 messages,
             )
         ) { click ->
             click.player.closeInventory()
             visualizer.showClaim(click.player, claim)
-            if (click.clickType == ClickType.RIGHT) {
+            if (click.clickType == ClickType.RIGHT && canTeleport(click.player)) {
                 teleportToClaimCenter(click.player, claim)
             }
         }
@@ -410,10 +438,20 @@ class ClaimMenus(
                 dialogKit.openConfirmationDialog(
                     click.player,
                     "<red><bold>Abandon Claim</bold></red>",
-                    "<gray>Are you sure you want to abandon <white>${claim.name}</white>?\nAll trust entries and flags for this claim will be deleted.</gray>",
+                    "<gray>Are you sure you want to abandon <white>$safeClaimName</white>?\nAll trust entries and flags for this claim will be deleted.</gray>",
                     "<red>Abandon</red>"
                 ) { p ->
-                    val refund = claimManager.deleteClaim(claim)
+                    val live = claimManager.getClaimById(claim.id)
+                    if (live == null) {
+                        messages.send(p, "not-in-claim")
+                        return@openConfirmationDialog
+                    }
+                    val bypass = sessions.state(p.uniqueId).adminBypass && p.hasPermission("claims.admin")
+                    if (live.ownerId != p.uniqueId && !bypass) {
+                        messages.send(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                        return@openConfirmationDialog
+                    }
+                    val refund = claimManager.deleteClaim(live)
                     visualizer.clear(p)
                     messages.send(p, "claim-abandoned", mapOf("refund" to refund))
                 }
@@ -436,7 +474,7 @@ class ClaimMenus(
         val safePage = page.coerceIn(0, totalPages - 1)
 
         val window = MenuWindow(
-            messages.renderRaw("<light_purple><bold>Subclaims: ${parent.name} (${safePage + 1}/$totalPages)</bold></light_purple>"),
+            messages.renderRaw("<light_purple><bold>Subclaims: ${messages.escape(parent.name)} (${safePage + 1}/$totalPages)</bold></light_purple>"),
             6
         )
         window.fillBorder(Material.PURPLE_STAINED_GLASS_PANE)
@@ -447,7 +485,7 @@ class ClaimMenus(
                 slot,
                 MenuItems.item(
                     if (sub.inheritNothing) Material.IRON_DOOR else Material.OAK_FENCE_GATE,
-                    "<light_purple>${sub.name}</light_purple> <dark_gray>#${sub.id}</dark_gray>",
+                    "<light_purple>${messages.escape(sub.name)}</light_purple> <dark_gray>#${sub.id}</dark_gray>",
                     listOf(
                         "<gray>Isolated (inheritNothing):</gray> ${if (sub.inheritNothing) "<red>ON</red>" else "<green>OFF</green>"}",
                         "<gray>Bounds:</gray> <white>(${sub.bounds.minX}, ${sub.bounds.minY}, ${sub.bounds.minZ}) ~ (${sub.bounds.maxX}, ${sub.bounds.maxY}, ${sub.bounds.maxZ})</white>",
@@ -509,7 +547,8 @@ class ClaimMenus(
         val totalPages = maxOf(1, (entries.size + pageSize - 1) / pageSize)
         val safePage = page.coerceIn(0, totalPages - 1)
 
-        val window = MenuWindow(messages.renderRaw("<green><bold>Trust Matrix: ${claim.name}</bold></green>"), 6)
+        val safeClaimName = messages.escape(claim.name)
+        val window = MenuWindow(messages.renderRaw("<green><bold>Trust Matrix: $safeClaimName</bold></green>"), 6)
         window.fillBorder(Material.GRAY_STAINED_GLASS_PANE)
 
         entries.drop(safePage * pageSize).take(pageSize).forEachIndexed { idx, (key, level) ->
@@ -547,17 +586,28 @@ class ClaimMenus(
                     dialogKit.openConfirmationDialog(
                         click.player,
                         "<red><bold>Remove Claim Trust</bold></red>",
-                        "<gray>Remove this player's trust in <white>${claim.name}</white>?</gray>",
+                        "<gray>Remove this player's trust in <white>$safeClaimName</white>?</gray>",
                         "<red>Remove</red>"
                     ) { p ->
-                        claimManager.removeTrust(claim, key)
+                        val live = claimManager.getClaimById(claim.id)
+                        if (live == null) {
+                            messages.send(p, "not-in-claim")
+                            return@openConfirmationDialog
+                        }
+                        val bypass = sessions.state(p.uniqueId).adminBypass && p.hasPermission("claims.admin")
+                        if (!live.hasPermission(p.uniqueId, ClaimPermission.MANAGE, bypass)) {
+                            messages.send(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                            return@openConfirmationDialog
+                        }
+                        claimManager.removeTrust(live, key)
                         messages.send(p, "trust-removed", mapOf("target" to displayName))
-                        openClaimTrustMenu(p, claim, safePage)
+                        openClaimTrustMenu(p, live, safePage)
                     }
                 } else {
-                    val current = claim.trusts[key] ?: ClaimPermission.ACCESS
-                    claimManager.setTrust(claim, key, current.nextTrustTier())
-                    openClaimTrustMenu(click.player, claim, safePage)
+                    val live = claimManager.getClaimById(claim.id) ?: return@set
+                    val current = live.trusts[key] ?: ClaimPermission.ACCESS
+                    claimManager.setTrust(live, key, current.nextTrustTier())
+                    openClaimTrustMenu(click.player, live, safePage)
                 }
             }
         }
@@ -604,7 +654,8 @@ class ClaimMenus(
 
     fun openClaimFlagsMenu(player: Player, claim: Claim) {
         val cfg = configProvider()
-        val window = MenuWindow(messages.renderRaw("<aqua><bold>Claim Flags: ${claim.name}</bold></aqua>"), 4)
+        val window =
+            MenuWindow(messages.renderRaw("<aqua><bold>Claim Flags: ${messages.escape(claim.name)}</bold></aqua>"), 4)
         window.fillBorder(Material.GRAY_STAINED_GLASS_PANE)
 
         ClaimFlag.entries.forEachIndexed { idx, flag ->
@@ -717,9 +768,19 @@ class ClaimMenus(
                 dialogKit.openConfirmationMenu(
                     click.player,
                     "<gold><bold>Confirm Ownership Transfer</bold></gold>",
-                    "Transfer ${claim.name} to ${online.name}?"
+                    "Transfer ${messages.escape(claim.name)} to ${messages.escape(online.name)}?"
                 ) { p ->
-                    claimManager.transferClaim(claim, online.uniqueId)
+                    val live = claimManager.getClaimById(claim.id)
+                    if (live == null) {
+                        messages.send(p, "not-in-claim")
+                        return@openConfirmationMenu
+                    }
+                    val bypass = sessions.state(p.uniqueId).adminBypass && p.hasPermission("claims.admin")
+                    if (live.ownerId != p.uniqueId && !bypass) {
+                        messages.send(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                        return@openConfirmationMenu
+                    }
+                    claimManager.transferClaim(live, online.uniqueId)
                     messages.send(p, "claim-transferred", mapOf("target" to online.name))
                 }
             }
@@ -766,14 +827,21 @@ class ClaimMenus(
         window.open(player)
     }
 
+    private fun canTeleport(player: Player): Boolean =
+        configProvider().allowClaimTeleport || player.hasPermission("claims.teleport")
+
     private fun teleportToClaimCenter(player: Player, claim: Claim) {
         val world = Bukkit.getWorld(claim.bounds.worldName) ?: return
         val cx = (claim.bounds.minX + claim.bounds.maxX) / 2
         val cz = (claim.bounds.minZ + claim.bounds.maxZ) / 2
         val probe = Location(world, cx + 0.5, 64.0, cz + 0.5)
         scheduler.runAtLocation(probe) {
-            val cy = world.getHighestBlockYAt(cx, cz) + 1
-            player.teleportAsync(Location(world, cx + 0.5, cy.toDouble(), cz + 0.5))
+            val dest = findSafeTeleportLocation(world, cx, cz, 64)
+            if (dest != null) {
+                player.teleportAsync(dest)
+            } else {
+                messages.send(player, "trapped-no-safe-spot")
+            }
         }
     }
 }

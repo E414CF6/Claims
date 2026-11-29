@@ -41,6 +41,7 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
         { ctx.config },
         ctx.messages,
         claimManager,
+        sessions,
         ctx.dialogs,
     ) { menus }
 
@@ -60,6 +61,11 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
         claimManager.loadAll()
         claimManager.startAccrualTask()
 
+        // Keep BossBar territory banner and entry greeting tracking active even if ActionBar HUD is off.
+        ctx.actionBar.registerTickHook("claim_territory_sync") { player ->
+            syncTerritoryState(player)
+        }
+
         // Register claim tool & territory HUD providers into reusable ActionBarService
         ctx.actionBar.registerHudProvider("claim_tool", priority = 50) { player ->
             renderShovelHud(player)
@@ -69,7 +75,12 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
         }
     }
 
+    override fun onReload() {
+        claimManager.startAccrualTask()
+    }
+
     override fun onDisable() {
+        ctx.actionBar.unregisterTickHook("claim_territory_sync")
         ctx.actionBar.unregisterHudProvider("claim_tool")
         ctx.actionBar.unregisterHudProvider("claim_territory")
         boundaryVisualizer.clearAll()
@@ -153,7 +164,16 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
         ) { sender, args ->
             val player = requirePlayer(sender) ?: return@registerSubcommand true
             val cfg = ctx.config
-            val radius = args.firstOrNull()?.toIntOrNull()?.coerceIn(2, 128) ?: cfg.autoClaimRadius
+            val radius = if (args.isNotEmpty()) {
+                val parsed = args[0].toIntOrNull()
+                if (parsed == null) {
+                    ctx.messages.send(player, "invalid-integer")
+                    return@registerSubcommand true
+                }
+                parsed.coerceIn(2, 128)
+            } else {
+                cfg.autoClaimRadius
+            }
             val loc = player.location
             val bounds = BoundingBox.ofCorners(
                 loc.world.name,
@@ -189,6 +209,7 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
             description = "Inspect the claim at your current position",
             permission = "claims.use",
             aliases = listOf("inspect"),
+            standaloneByDefault = false,
         ) { sender, _ ->
             val player = requirePlayer(sender) ?: return@registerSubcommand true
             toolService.handleInspectStick(player, player.location)
@@ -200,6 +221,7 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
             description = "Browse claims you own or are trusted in",
             permission = "claims.use",
             aliases = listOf("claimslist"),
+            standaloneByDefault = false,
         ) { sender, _ ->
             val player = requirePlayer(sender) ?: return@registerSubcommand true
             menus.openClaimList(player)
@@ -315,7 +337,17 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
                 return@registerSubcommand true
             }
             val targetName = args[0]
-            val perm = args.getOrNull(1)?.let { ClaimPermission.parse(it) } ?: ClaimPermission.BUILD
+            val perm = if (args.size >= 2) {
+                ClaimPermission.parse(args[1]) ?: run {
+                    ctx.messages.sendRaw(
+                        player,
+                        "<yellow>Usage: /claims trust <player|public> [access|container|build|manage]</yellow>"
+                    )
+                    return@registerSubcommand true
+                }
+            } else {
+                ClaimPermission.BUILD
+            }
             val (key, displayTarget) = if (targetName.equals("public", ignoreCase = true)) {
                 Claim.PUBLIC_KEY to "public"
             } else {
@@ -376,6 +408,13 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
                 ctx.messages.send(player, "player-not-found", mapOf("target" to targetName))
                 return@registerSubcommand true
             }
+            if (!claim.trusts.containsKey(key)) {
+                ctx.messages.sendRaw(
+                    player,
+                    "<gray><white>${ctx.messages.escape(targetName)}</white> is not trusted in this claim.</gray>"
+                )
+                return@registerSubcommand true
+            }
             claimManager.removeTrust(claim, key)
             ctx.messages.send(player, "trust-removed", mapOf("target" to targetName))
             true
@@ -386,6 +425,7 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
             description = "Extend or shrink the current claim in your facing direction",
             permission = "claims.claim",
             aliases = listOf("extendclaim", "expandclaim", "expand"),
+            nonStandaloneAliases = listOf("extend", "expand"),
             tabCompleter = SubcommandTabCompleter { _, args ->
                 if (args.size <= 1) {
                     val prefix = args.firstOrNull().orEmpty()
@@ -462,13 +502,25 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
                 return@registerSubcommand true
             }
             val resolvedName = offline.name ?: targetName
+            val safeClaimName = ctx.messages.escape(claim.name)
+            val safeResolvedName = ctx.messages.escape(resolvedName)
             ctx.dialogs.openConfirmationDialog(
                 player,
                 "<gold><bold>Confirm Ownership Transfer</bold></gold>",
-                "<gray>Transfer ownership of <white>${claim.name}</white> to <white>$resolvedName</white>?</gray>",
+                "<gray>Transfer ownership of <white>$safeClaimName</white> to <white>$safeResolvedName</white>?</gray>",
                 "<gold>Transfer</gold>"
             ) { p ->
-                claimManager.transferClaim(claim, offline.uniqueId)
+                val live = claimManager.getClaimById(claim.id)
+                val bypass = sessions.state(p.uniqueId).adminBypass && p.hasPermission("claims.admin")
+                if (live == null) {
+                    ctx.messages.send(p, "not-in-claim")
+                    return@openConfirmationDialog
+                }
+                if (live.ownerId != p.uniqueId && !bypass) {
+                    ctx.actionBar.sendDenial(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                    return@openConfirmationDialog
+                }
+                claimManager.transferClaim(live, offline.uniqueId)
                 ctx.messages.send(p, "claim-transferred", mapOf("target" to resolvedName))
             }
             true
@@ -514,13 +566,24 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
                 ctx.actionBar.sendDenial(player, "deny-manage", mapOf("owner" to claim.ownerName()))
                 return@registerSubcommand true
             }
+            val safeClaimName = ctx.messages.escape(claim.name)
             ctx.dialogs.openConfirmationDialog(
                 player,
                 "<red><bold>Abandon Claim</bold></red>",
-                "<gray>Are you sure you want to abandon <white>${claim.name}</white>?</gray>",
+                "<gray>Are you sure you want to abandon <white>$safeClaimName</white>?</gray>",
                 "<red>Abandon</red>"
             ) { p ->
-                val refund = claimManager.deleteClaim(claim)
+                val live = claimManager.getClaimById(claim.id)
+                val bypass = sessions.state(p.uniqueId).adminBypass && p.hasPermission("claims.admin")
+                if (live == null) {
+                    ctx.messages.send(p, "not-in-claim")
+                    return@openConfirmationDialog
+                }
+                if (live.ownerId != p.uniqueId && !bypass) {
+                    ctx.actionBar.sendDenial(p, "deny-manage", mapOf("owner" to live.ownerName()))
+                    return@openConfirmationDialog
+                }
+                val refund = claimManager.deleteClaim(live)
                 boundaryVisualizer.clear(p)
                 ctx.messages.send(p, "claim-abandoned", mapOf("refund" to refund))
             }
@@ -557,6 +620,7 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
             description = "Toggle subclaim shovel mode",
             permission = "claims.claim",
             aliases = listOf("subdivideclaims", "sc"),
+            nonStandaloneAliases = listOf("sc"),
         ) { sender, _ ->
             val player = requirePlayer(sender) ?: return@registerSubcommand true
             val st = sessions.state(player.uniqueId)
@@ -571,6 +635,7 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
             description = "Toggle admin claim shovel mode",
             permission = "claims.admin",
             aliases = listOf("ac"),
+            nonStandaloneAliases = listOf("ac"),
         ) { sender, _ ->
             val player = requirePlayer(sender) ?: return@registerSubcommand true
             val st = sessions.state(player.uniqueId)
@@ -642,22 +707,18 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
             }
             val b = claim.bounds
             val loc = player.location
-            val candidates = listOf(
-                Location(player.world, (b.minX - 2) + 0.5, loc.y, loc.z),
-                Location(player.world, (b.maxX + 2) + 0.5, loc.y, loc.z),
-                Location(player.world, loc.x, loc.y, (b.minZ - 2) + 0.5),
-                Location(player.world, loc.x, loc.y, (b.maxZ + 2) + 0.5)
-            )
-            val best =
-                candidates.filter { claimManager.getTopLevelClaimAt(it.world.name, it.blockX, it.blockZ) == null }
-                    .minByOrNull { it.distanceSquared(loc) }
+            val world = player.world
+            val best = findNearestWildernessCandidate(world.name, b, loc)
             if (best == null) {
                 ctx.messages.send(player, "trapped-no-safe-spot")
                 return@registerSubcommand true
             }
             ctx.scheduler.runAtLocation(best) {
-                val safeY = player.world.getHighestBlockYAt(best.blockX, best.blockZ) + 1
-                val dest = Location(player.world, best.blockX + 0.5, safeY.toDouble(), best.blockZ + 0.5)
+                val dest = findSafeTeleportLocation(world, best.blockX, best.blockZ, loc.blockY)
+                if (dest == null) {
+                    ctx.messages.send(player, "trapped-no-safe-spot")
+                    return@runAtLocation
+                }
                 player.teleportAsync(dest)
                 ctx.messages.send(player, "trapped-success")
             }
@@ -706,7 +767,29 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
         )
     }
 
-    private fun renderTerritoryHud(player: Player): Component {
+    private fun findNearestWildernessCandidate(worldName: String, b: BoundingBox, loc: Location): Location? {
+        val world = loc.world ?: return null
+        val offsets = listOf(2, 8, 16, 32, 64)
+        for (offset in offsets) {
+            val candidates = listOf(
+                Location(world, (b.minX - offset) + 0.5, loc.y, loc.z),
+                Location(world, (b.maxX + offset) + 0.5, loc.y, loc.z),
+                Location(world, loc.x, loc.y, (b.minZ - offset) + 0.5),
+                Location(world, loc.x, loc.y, (b.maxZ + offset) + 0.5),
+                Location(world, (b.minX - offset) + 0.5, loc.y, (b.minZ - offset) + 0.5),
+                Location(world, (b.maxX + offset) + 0.5, loc.y, (b.minZ - offset) + 0.5),
+                Location(world, (b.minX - offset) + 0.5, loc.y, (b.maxZ + offset) + 0.5),
+                Location(world, (b.maxX + offset) + 0.5, loc.y, (b.maxZ + offset) + 0.5),
+            )
+            val best = candidates
+                .filter { claimManager.getTopLevelClaimAt(worldName, it.blockX, it.blockZ) == null }
+                .minByOrNull { it.distanceSquared(loc) }
+            if (best != null) return best
+        }
+        return null
+    }
+
+    private fun syncTerritoryState(player: Player) {
         val cfg = ctx.config
         val st = sessions.state(player.uniqueId)
         val claim = claimManager.getClaimAt(player.location)
@@ -714,39 +797,55 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
         if (claim == null) {
             st.lastClaimId = null
             ctx.bossBar.hide(player, "territory_banner")
-            return ctx.messages.render("wilderness")
+            return
         }
 
         if (st.lastClaimId != claim.id) {
             st.lastClaimId = claim.id
             val greeting = claim.greeting
             if (!greeting.isNullOrBlank() && claim.flag(ClaimFlag.ENTRY_NOTIFY, cfg.defaultFlags)) {
-                val greetingComp = ctx.messages.renderRaw("<aqua>⚑ $greeting</aqua>")
-                ctx.actionBar.flash(player, greetingComp, 2500L)
-                return greetingComp
+                val safeGreeting = ctx.messages.escape(greeting)
+                val greetingComp = ctx.messages.renderRaw("<aqua>⚑ $safeGreeting</aqua>")
+                if (cfg.actionBarEnabled && ctx.actionBar.isHudEnabled(player.uniqueId)) {
+                    ctx.actionBar.flash(player, greetingComp, 2500L)
+                } else {
+                    player.sendMessage(greetingComp)
+                }
             }
         }
 
-        val displayTitle = if (claim.isSubclaim && claim.parent != null) {
-            val lockTag = if (claim.inheritNothing) " <red>[Isolated]</red>" else ""
-            "${claim.parent!!.name} › ${claim.name}$lockTag"
-        } else {
-            claim.name
-        }
-
         if (showBanner) {
+            val safeOwner = ctx.messages.escape(claim.ownerName())
+            val rawTitle = if (claim.isSubclaim && claim.parent != null) {
+                "${claim.parent!!.name} › ${claim.name}"
+            } else {
+                claim.name
+            }
+            val safeTitle = ctx.messages.escape(rawTitle)
+            val lockTag = if (claim.isSubclaim && claim.inheritNothing) " <red>[Isolated]</red>" else ""
             val pvpTag =
                 if (claim.flag(ClaimFlag.PVP, cfg.defaultFlags)) "<red>⚔ PvP</red>" else "<green>🛡 Safe</green>"
             ctx.bossBar.showOrUpdate(
                 player,
                 "territory_banner",
-                ctx.messages.renderRaw("<aqua>${claim.ownerName()}</aqua> <gray>·</gray> <white>$displayTitle</white> <gray>|</gray> $pvpTag"),
+                ctx.messages.renderRaw("<aqua>$safeOwner</aqua> <gray>·</gray> <white>$safeTitle</white>$lockTag <gray>|</gray> $pvpTag"),
                 1.0f,
                 if (claim.isAdminClaim) BossBar.Color.YELLOW else BossBar.Color.GREEN,
             )
         } else {
             ctx.bossBar.hide(player, "territory_banner")
         }
+    }
+
+    private fun renderTerritoryHud(player: Player): Component {
+        val cfg = ctx.config
+        val claim = claimManager.getClaimAt(player.location) ?: return ctx.messages.render("wilderness")
+        val displayTitle = if (claim.isSubclaim && claim.parent != null) {
+            "${claim.parent!!.name} › ${claim.name}"
+        } else {
+            claim.name
+        }
+        val lockBadge = if (claim.isSubclaim && claim.inheritNothing) " <red>[Isolated]</red>" else ""
 
         if (claim.isAdminClaim) {
             return ctx.messages.render("claim-hud-admin", mapOf("name" to displayTitle))
@@ -757,10 +856,11 @@ class ClaimModule(private val ctx: ClaimsContext) : FeatureModule {
             perm != null -> "<aqua>[${perm.displayName}]</aqua>"
             claim.flag(ClaimFlag.PVP, cfg.defaultFlags) -> "<red>[⚔ PvP]</red>"
             else -> "<gray>[Protected]</gray>"
-        }
+        } + lockBadge
         return ctx.messages.render(
             "claim-hud",
-            mapOf("owner" to claim.ownerName(), "name" to displayTitle, "badge" to badge)
+            placeholders = mapOf("owner" to claim.ownerName(), "name" to displayTitle),
+            rawPlaceholders = mapOf("badge" to badge)
         )
     }
 

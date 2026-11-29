@@ -70,6 +70,10 @@ tasks.processResources {
     }
 }
 
+tasks.jar {
+    archiveClassifier.set("plain")
+}
+
 tasks.shadowJar {
     archiveClassifier.set("")
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
@@ -77,6 +81,10 @@ tasks.shadowJar {
     relocate("kotlin", "claims.libs.kotlin")
     relocate("kotlinx", "claims.libs.kotlinx")
     relocate("com.zaxxer.hikari", "claims.libs.hikari")
+}
+
+tasks.assemble {
+    dependsOn(tasks.shadowJar)
 }
 
 tasks.build {

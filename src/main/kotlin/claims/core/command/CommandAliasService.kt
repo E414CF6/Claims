@@ -143,14 +143,15 @@ class CommandAliasService(private val host: CoreHost) : Listener {
         for (sub in host.commandRegistry.allSubcommands()) {
             val primaryPath = "aliases.${sub.name}"
             val primaryTarget = "$rootName ${sub.name} $1-"
+            val primaryDefaultEnabled = sub.standaloneByDefault && sub.name !in sub.nonStandaloneAliases
             if (!yaml.isConfigurationSection(primaryPath)) {
                 yaml.set("$primaryPath.command", primaryTarget)
-                yaml.set("$primaryPath.enabled", sub.standaloneByDefault)
+                yaml.set("$primaryPath.enabled", primaryDefaultEnabled)
                 yaml.set("$primaryPath.tab", true)
                 yaml.set("$primaryPath.base-disabled", false)
                 modified = true
             }
-            val primaryEnabled = yaml.getBoolean("$primaryPath.enabled", sub.standaloneByDefault)
+            val primaryEnabled = yaml.getBoolean("$primaryPath.enabled", primaryDefaultEnabled)
             val primaryTab = yaml.getBoolean("$primaryPath.tab", true)
             val primaryBaseDisabled = yaml.getBoolean("$primaryPath.base-disabled", false)
             val primaryCmd = yaml.getString("$primaryPath.command", primaryTarget) ?: primaryTarget
@@ -173,13 +174,14 @@ class CommandAliasService(private val host: CoreHost) : Listener {
                 if (newRegular.containsKey(secAlias)) continue
                 val secPath = "aliases.$secAlias"
                 val secTarget = "$rootName ${sub.name} $1-"
+                val secDefaultEnabled = sub.standaloneByDefault && secAlias !in sub.nonStandaloneAliases
                 if (!yaml.isConfigurationSection(secPath)) {
                     yaml.set("$secPath.command", secTarget)
-                    yaml.set("$secPath.enabled", sub.standaloneByDefault)
+                    yaml.set("$secPath.enabled", secDefaultEnabled)
                     yaml.set("$secPath.tab", true)
                     modified = true
                 }
-                val secEnabled = yaml.getBoolean("$secPath.enabled", sub.standaloneByDefault)
+                val secEnabled = yaml.getBoolean("$secPath.enabled", secDefaultEnabled)
                 val secTab = yaml.getBoolean("$secPath.tab", true)
                 val secCmd = yaml.getString("$secPath.command", secTarget) ?: secTarget
 
@@ -403,15 +405,22 @@ class CommandAliasService(private val host: CoreHost) : Listener {
     }
 
     private fun syncServerCommands() {
-        runCatching {
-            syncCommandsMethod?.invoke(Bukkit.getServer())
-        }
-        if (Bukkit.isPrimaryThread()) {
-            Bukkit.getOnlinePlayers().forEach { it.updateCommands() }
-        } else {
-            host.scheduler.runGlobal {
+        val updateAll = {
+            runCatching { syncCommandsMethod?.invoke(Bukkit.getServer()) }
+            if (host.scheduler.isFolia) {
+                for (p in Bukkit.getOnlinePlayers()) {
+                    host.scheduler.runForEntity(p) {
+                        if (p.isOnline) p.updateCommands()
+                    }
+                }
+            } else {
                 Bukkit.getOnlinePlayers().forEach { it.updateCommands() }
             }
+        }
+        if (!host.scheduler.isFolia && Bukkit.isPrimaryThread()) {
+            updateAll()
+        } else {
+            host.scheduler.runGlobal(updateAll)
         }
     }
 

@@ -38,6 +38,8 @@ class ClaimManager(
     private val playerDataMap = ConcurrentHashMap<UUID, PlayerClaimData>()
     private val dirtyPlayers = ConcurrentHashMap.newKeySet<UUID>()
     private val lastAfkPositions = ConcurrentHashMap<UUID, Location>()
+    private val indexLock = Any()
+    private val flushLock = Any()
     private var accrualTask: TaskHandle? = null
     private var flushTask: TaskHandle? = null
     private var cleanupTask: TaskHandle? = null
@@ -126,16 +128,18 @@ class ClaimManager(
     }
 
     fun flushDirtyPlayerData() {
-        if (dirtyPlayers.isEmpty()) return
-        val snapshot = ArrayList<PlayerClaimData>()
-        val iter = dirtyPlayers.iterator()
-        while (iter.hasNext()) {
-            val uuid = iter.next()
-            iter.remove()
-            playerDataMap[uuid]?.let { snapshot.add(it) }
-        }
-        if (snapshot.isNotEmpty()) {
-            repository.savePlayerDataBatch(snapshot)
+        synchronized(flushLock) {
+            if (dirtyPlayers.isEmpty()) return
+            val snapshot = ArrayList<PlayerClaimData>()
+            val iter = dirtyPlayers.iterator()
+            while (iter.hasNext()) {
+                val uuid = iter.next()
+                iter.remove()
+                playerDataMap[uuid]?.let { snapshot.add(it) }
+            }
+            if (snapshot.isNotEmpty()) {
+                repository.savePlayerDataBatch(snapshot)
+            }
         }
     }
 
@@ -240,9 +244,12 @@ class ClaimManager(
     fun getPlayerClaims(uuid: UUID): List<Claim> =
         claimsById.values.filter { !it.isSubclaim && it.ownerId == uuid }.sortedBy { it.id }
 
-    fun getTrustedClaims(uuid: UUID): List<Claim> =
-        claimsById.values.filter { !it.isSubclaim && it.ownerId != uuid && it.effectivePermission(uuid) != null }
-            .sortedBy { it.id }
+    fun getTrustedClaims(uuid: UUID): List<Claim> {
+        val key = uuid.toString()
+        return claimsById.values.filter {
+            !it.isSubclaim && it.ownerId != uuid && it.trusts.containsKey(key)
+        }.sortedBy { it.id }
+    }
 
     fun getClaimAt(loc: Location): Claim? {
         val world = loc.world ?: return null
@@ -293,27 +300,30 @@ class ClaimManager(
                 return ClaimResult.Failure(ClaimResult.Reason.TOO_SMALL)
             }
         }
-        if (getClaimsOverlapping(bounds).isNotEmpty()) {
-            return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
-        }
-        if (ownerId != null && !isAdminBypass) {
-            val available = getAvailableClaimBlocks(ownerId)
-            if (bounds.area > available) {
-                return ClaimResult.Failure(ClaimResult.Reason.INSUFFICIENT_BLOCKS, bounds.area, available)
+        val claim = synchronized(indexLock) {
+            if (getClaimsOverlapping(bounds).isNotEmpty()) {
+                return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
             }
-        }
+            if (ownerId != null && !isAdminBypass) {
+                val available = getAvailableClaimBlocks(ownerId)
+                if (bounds.area > available) {
+                    return ClaimResult.Failure(ClaimResult.Reason.INSUFFICIENT_BLOCKS, bounds.area, available)
+                }
+            }
 
-        val claim = repository.insertClaim(
-            parentId = null,
-            ownerId = ownerId,
-            bounds = bounds,
-            inheritNothing = false,
-            name = name,
-            greeting = null,
-            defaultFlags = cfg.defaultFlags
-        )
-        claimsById[claim.id] = claim
-        indexClaim(claim)
+            val inserted = repository.insertClaim(
+                parentId = null,
+                ownerId = ownerId,
+                bounds = bounds,
+                inheritNothing = false,
+                name = name,
+                greeting = null,
+                defaultFlags = cfg.defaultFlags
+            )
+            claimsById[inserted.id] = inserted
+            indexClaim(inserted)
+            inserted
+        }
         return ClaimResult.Success(claim)
     }
 
@@ -367,25 +377,32 @@ class ClaimManager(
         if (!isAdminBypass && (newBounds.width < cfg.minClaimWidth || newBounds.length < cfg.minClaimWidth || newBounds.area < cfg.minClaimArea)) {
             return ClaimResult.Failure(ClaimResult.Reason.TOO_SMALL)
         }
-        if (getClaimsOverlapping(newBounds, excludeClaimId = claim.id).isNotEmpty()) {
-            return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
-        }
-        if (claim.children.any { !newBounds.contains2D(it.bounds) }) {
-            return ClaimResult.Failure(ClaimResult.Reason.OUTSIDE_PARENT)
-        }
-
-        val delta = newBounds.area - claim.bounds.area
-        val owner = claim.ownerId
-        if (owner != null && delta > 0 && !isAdminBypass) {
-            val available = getAvailableClaimBlocks(owner)
-            if (delta > available) {
-                return ClaimResult.Failure(ClaimResult.Reason.INSUFFICIENT_BLOCKS, delta, available)
+        synchronized(indexLock) {
+            if (claimsById[claim.id] == null) {
+                return ClaimResult.Failure(ClaimResult.Reason.NOT_OWNER)
             }
-        }
+            if (getClaimsOverlapping(newBounds, excludeClaimId = claim.id).isNotEmpty()) {
+                return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
+            }
+            if (claim.children.any { !newBounds.contains2D(it.bounds) }) {
+                return ClaimResult.Failure(ClaimResult.Reason.OUTSIDE_PARENT)
+            }
 
-        deindexClaim(claim)
-        claim.bounds = newBounds
-        indexClaim(claim)
+            val oldBounds = claim.bounds
+            val delta = newBounds.area - oldBounds.area
+            val owner = claim.ownerId
+            if (owner != null && delta > 0 && !isAdminBypass) {
+                val available = getAvailableClaimBlocks(owner)
+                if (delta > available) {
+                    return ClaimResult.Failure(ClaimResult.Reason.INSUFFICIENT_BLOCKS, delta, available)
+                }
+            }
+
+            // Update bounds and add new chunk buckets before removing old ones so concurrent Folia lookups see no gap.
+            claim.bounds = newBounds
+            indexClaim(claim)
+            deindexStaleChunks(claim, oldBounds, newBounds)
+        }
         repository.updateClaimBounds(claim)
         return ClaimResult.Success(claim)
     }
@@ -398,20 +415,24 @@ class ClaimManager(
      */
     fun deleteClaim(claim: Claim): Int {
         val cfg = configProvider()
-        val area = claim.bounds.area
-        val refund = if (!claim.isSubclaim && !claim.isAdminClaim) {
-            (area * cfg.abandonRefundRatio).toInt().coerceIn(0, area)
-        } else 0
+        val area: Int
+        val refund: Int
+        synchronized(indexLock) {
+            if (claimsById.remove(claim.id) == null) return 0
+            area = claim.bounds.area
+            refund = if (!claim.isSubclaim && !claim.isAdminClaim) {
+                (area * cfg.abandonRefundRatio).toInt().coerceIn(0, area)
+            } else 0
 
-        if (claim.isSubclaim) {
-            claim.parent?.children?.remove(claim)
-        } else {
-            deindexClaim(claim)
-            for (child in claim.children) {
-                claimsById.remove(child.id)
+            if (claim.isSubclaim) {
+                claim.parent?.children?.remove(claim)
+            } else {
+                deindexClaim(claim)
+                for (child in claim.children) {
+                    claimsById.remove(child.id)
+                }
             }
         }
-        claimsById.remove(claim.id)
         repository.deleteClaim(claim.id)
 
         val owner = claim.ownerId
@@ -464,9 +485,10 @@ class ClaimManager(
         val maxChunkZ = claim.bounds.maxZ shr 4
         for (cx in minChunkX..maxChunkX) {
             for (cz in minChunkZ..maxChunkZ) {
-                topLevelByChunk.computeIfAbsent(ChunkKey(claim.bounds.worldName, cx, cz)) {
+                val list = topLevelByChunk.computeIfAbsent(ChunkKey(claim.bounds.worldName, cx, cz)) {
                     CopyOnWriteArrayList()
-                }.add(claim)
+                }
+                list.addIfAbsent(claim)
             }
         }
     }
@@ -479,7 +501,33 @@ class ClaimManager(
         for (cx in minChunkX..maxChunkX) {
             for (cz in minChunkZ..maxChunkZ) {
                 val key = ChunkKey(claim.bounds.worldName, cx, cz)
-                topLevelByChunk[key]?.remove(claim)
+                val list = topLevelByChunk[key] ?: continue
+                list.remove(claim)
+                if (list.isEmpty()) {
+                    topLevelByChunk.remove(key, list)
+                }
+            }
+        }
+    }
+
+    private fun deindexStaleChunks(claim: Claim, oldBounds: BoundingBox, newBounds: BoundingBox) {
+        val oldMinX = oldBounds.minX shr 4
+        val oldMaxX = oldBounds.maxX shr 4
+        val oldMinZ = oldBounds.minZ shr 4
+        val oldMaxZ = oldBounds.maxZ shr 4
+        val newMinX = newBounds.minX shr 4
+        val newMaxX = newBounds.maxX shr 4
+        val newMinZ = newBounds.minZ shr 4
+        val newMaxZ = newBounds.maxZ shr 4
+        for (cx in oldMinX..oldMaxX) {
+            for (cz in oldMinZ..oldMaxZ) {
+                if (cx in newMinX..newMaxX && cz in newMinZ..newMaxZ) continue
+                val key = ChunkKey(oldBounds.worldName, cx, cz)
+                val list = topLevelByChunk[key] ?: continue
+                list.remove(claim)
+                if (list.isEmpty()) {
+                    topLevelByChunk.remove(key, list)
+                }
             }
         }
     }

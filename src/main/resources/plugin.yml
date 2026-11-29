@@ -28,9 +28,13 @@ permissions:
   claims.claim:
     description: Create, resize, abandon, and manage personal claims, subclaims, and trusts
     default: true
+  claims.teleport:
+    description: Teleport to claim centers via the Claims GUI
+    default: op
   claims.admin:
     description: Bypass all claim protections, manage admin claims, adjust blocks, and reload config
     default: op
     children:
       claims.use: true
       claims.claim: true
+      claims.teleport: true

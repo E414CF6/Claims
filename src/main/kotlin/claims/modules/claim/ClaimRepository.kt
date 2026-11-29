@@ -215,7 +215,7 @@ class ClaimRepository(private val db: DatabaseManager) {
         claim
     }
 
-    fun updateClaimBounds(claim: Claim) = db.withConnection { conn ->
+    fun updateClaimBounds(claim: Claim) = db.withWriteConnection { conn ->
         claim.updatedAt = System.currentTimeMillis()
         conn.prepareStatement(
             "UPDATE cl_claims SET min_x = ?, min_y = ?, min_z = ?, max_x = ?, max_y = ?, max_z = ?, updated_at = ? WHERE id = ?"
@@ -232,7 +232,7 @@ class ClaimRepository(private val db: DatabaseManager) {
         }
     }
 
-    fun updateClaimMetadata(claim: Claim) = db.withConnection { conn ->
+    fun updateClaimMetadata(claim: Claim) = db.withWriteConnection { conn ->
         claim.updatedAt = System.currentTimeMillis()
         conn.prepareStatement(
             "UPDATE cl_claims SET owner_uuid = ?, name = ?, greeting = ?, inherit_nothing = ?, updated_at = ? WHERE id = ?"
@@ -250,7 +250,7 @@ class ClaimRepository(private val db: DatabaseManager) {
         }
     }
 
-    fun upsertTrust(claimId: Long, targetKey: String, level: ClaimPermission) = db.withConnection { conn ->
+    fun upsertTrust(claimId: Long, targetKey: String, level: ClaimPermission) = db.withWriteConnection { conn ->
         conn.prepareStatement(
             "INSERT INTO cl_claim_trusts(claim_id, target_key, level) VALUES (?, ?, ?) ON CONFLICT(claim_id, target_key) DO UPDATE SET level = excluded.level"
         ).use { ps ->
@@ -261,7 +261,7 @@ class ClaimRepository(private val db: DatabaseManager) {
         }
     }
 
-    fun removeTrust(claimId: Long, targetKey: String) = db.withConnection { conn ->
+    fun removeTrust(claimId: Long, targetKey: String) = db.withWriteConnection { conn ->
         conn.prepareStatement("DELETE FROM cl_claim_trusts WHERE claim_id = ? AND target_key = ?").use { ps ->
             ps.setLong(1, claimId)
             ps.setString(2, targetKey)
@@ -270,14 +270,14 @@ class ClaimRepository(private val db: DatabaseManager) {
     }
 
     /** Removes all trust entries associated with [claimId]. */
-    fun deleteAllTrusts(claimId: Long) = db.withConnection { conn ->
+    fun deleteAllTrusts(claimId: Long) = db.withWriteConnection { conn ->
         conn.prepareStatement("DELETE FROM cl_claim_trusts WHERE claim_id = ?").use { ps ->
             ps.setLong(1, claimId)
             ps.executeUpdate()
         }
     }
 
-    fun upsertFlag(claimId: Long, flag: ClaimFlag, value: Boolean) = db.withConnection { conn ->
+    fun upsertFlag(claimId: Long, flag: ClaimFlag, value: Boolean) = db.withWriteConnection { conn ->
         conn.prepareStatement(
             "INSERT INTO cl_claim_flags(claim_id, flag_key, value) VALUES (?, ?, ?) ON CONFLICT(claim_id, flag_key) DO UPDATE SET value = excluded.value"
         ).use { ps ->
@@ -288,7 +288,7 @@ class ClaimRepository(private val db: DatabaseManager) {
         }
     }
 
-    fun deleteClaim(claimId: Long) = db.withConnection { conn ->
+    fun deleteClaim(claimId: Long) = db.withWriteConnection { conn ->
         conn.prepareStatement("DELETE FROM cl_claims WHERE id = ?").use { ps ->
             ps.setLong(1, claimId)
             ps.executeUpdate()
@@ -314,7 +314,7 @@ class ClaimRepository(private val db: DatabaseManager) {
         result
     }
 
-    fun savePlayerData(data: PlayerClaimData) = db.withConnection { conn ->
+    fun savePlayerData(data: PlayerClaimData) = db.withWriteConnection { conn ->
         conn.prepareStatement(
             """
             INSERT INTO cl_player_claim_data(uuid, accrued_blocks, bonus_blocks, last_active)

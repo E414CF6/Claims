@@ -43,14 +43,27 @@ class MessageService(private val plugin: JavaPlugin) {
     /**
      * Renders [key] into an Adventure [Component] after escaping MiniMessage tags inside
      * dynamic [placeholders] to prevent user-controlled strings from injecting formatting.
+     *
+     * Trusted internal MiniMessage fragments (e.g. pre-styled status badges) may be passed in
+     * [rawPlaceholders] without escaping.
      */
-    fun render(key: String, placeholders: Map<String, Any> = emptyMap()): Component {
+    fun render(
+        key: String,
+        placeholders: Map<String, Any> = emptyMap(),
+        rawPlaceholders: Map<String, String> = emptyMap(),
+    ): Component {
         var template = raw(key)
         for ((k, v) in placeholders) {
             template = template.replace("{$k}", miniMessage.escapeTags(v.toString()))
         }
+        for ((k, v) in rawPlaceholders) {
+            template = template.replace("{$k}", v)
+        }
         return miniMessage.deserialize(template)
     }
+
+    /** Escapes MiniMessage tags in dynamic user-provided text. */
+    fun escape(text: String): String = miniMessage.escapeTags(text)
 
     /** Deserializes a raw MiniMessage string without locale key lookup. */
     fun renderRaw(miniMessageText: String): Component = miniMessage.deserialize(miniMessageText)

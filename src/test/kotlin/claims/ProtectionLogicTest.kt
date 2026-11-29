@@ -10,22 +10,29 @@ import claims.core.ui.MenuWindow
 import claims.modules.claim.*
 import net.kyori.adventure.text.Component
 import org.bukkit.Location
+import org.bukkit.Material
 import org.bukkit.World
 import org.bukkit.block.Block
 import org.bukkit.block.BlockFace
+import org.bukkit.block.BlockState
 import org.bukkit.block.data.BlockData
 import org.bukkit.block.data.type.Dispenser
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.damage.DamageSource
 import org.bukkit.entity.*
-import org.bukkit.event.block.BlockBreakEvent
-import org.bukkit.event.block.BlockDispenseEvent
-import org.bukkit.event.block.BlockFromToEvent
-import org.bukkit.event.block.BlockPistonExtendEvent
-import org.bukkit.event.entity.EntityChangeBlockEvent
-import org.bukkit.event.entity.EntityDamageByEntityEvent
-import org.bukkit.event.entity.EntityDamageEvent
+import org.bukkit.entity.minecart.HopperMinecart
+import org.bukkit.event.block.*
+import org.bukkit.event.entity.*
+import org.bukkit.event.inventory.InventoryMoveItemEvent
+import org.bukkit.event.player.PlayerInteractEvent
+import org.bukkit.event.player.PlayerUnleashEntityEvent
+import org.bukkit.inventory.BlockInventoryHolder
+import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.PlayerInventory
+import org.bukkit.potion.PotionEffect
+import org.bukkit.potion.PotionEffectType
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -222,6 +229,337 @@ class ProtectionLogicTest {
         }
     }
 
+    @Test
+    fun `protection listener blocks offhand interact, physical trampling, tool grief, entity place, hopper minecart, lingering potion, and allows Enemy mobs`() {
+        val db = DatabaseManager(File(tempDir.toFile(), "prot_vectors.db"), 2, "Claims-Test")
+        try {
+            val cfg = ClaimSystemTest.defaultTestConfig()
+            val repo = ClaimRepository(db)
+            val claimManager = ClaimManager(null, repo) { cfg }.apply { loadAll() }
+
+            val world = proxyWorld("world")
+            val ownerId = UUID.randomUUID()
+            val strangerId = UUID.randomUUID()
+            assertInstanceOf(
+                ClaimResult.Success::class.java,
+                claimManager.createClaim(ownerId, BoundingBox.ofCorners("world", 0, -64, 0, 15, 319, 15))
+            )
+
+            val actionBarMessages = ArrayList<Component>()
+            val stranger = proxyPlayer(strangerId, "Stranger", world, actionBarMessages)
+            val owner = proxyPlayer(ownerId, "Owner", world, actionBarMessages)
+
+            val fakePlugin = allocateFakeClaims()
+            val scheduler = PluginScheduler(null)
+            val messages = MessageService(fakePlugin)
+            val bossBar = BossBarService(scheduler) { cfg.bossBarEnabled }
+            val actionBar = ActionBarService(scheduler, { cfg.actionBarSettings() }, messages)
+            val visualizer = BoundaryVisualizer(scheduler) { cfg }
+            val sessions = ClaimSessionStore()
+            val toolService =
+                ClaimToolService({ cfg }, messages, claimManager, visualizer, actionBar, bossBar, sessions)
+            val listener = ProtectionListener(
+                scheduler, { cfg }, messages, claimManager, toolService, visualizer, actionBar, bossBar, sessions
+            )
+
+            // 1. Off-hand right-click on decorated pot inside claim must be cancelled
+            val potBlock = proxyTypedBlock(world, 5, 64, 5, Material.DECORATED_POT)
+            val offhandInteract = PlayerInteractEvent(
+                stranger, Action.RIGHT_CLICK_BLOCK, null, potBlock, BlockFace.UP, EquipmentSlot.OFF_HAND
+            )
+            listener.onPlayerInteract(offhandInteract)
+            assertTrue(offhandInteract.isCancelled, "Off-hand interaction with container block must be blocked")
+
+            // 2. Action.PHYSICAL (hand == null) on farmland & pressure plate must be blocked
+            val farmland = proxyTypedBlock(world, 5, 64, 5, Material.FARMLAND)
+            val trample = PlayerInteractEvent(stranger, Action.PHYSICAL, null, farmland, BlockFace.UP, null)
+            listener.onPlayerInteract(trample)
+            assertTrue(trample.isCancelled, "Farmland trampling with null hand must be blocked")
+
+            val plate = proxyTypedBlock(world, 5, 64, 5, Material.OAK_PRESSURE_PLATE)
+            val stepPlate = PlayerInteractEvent(stranger, Action.PHYSICAL, null, plate, BlockFace.UP, null)
+            listener.onPlayerInteract(stepPlate)
+            assertTrue(stepPlate.isCancelled, "Pressure plate physical trigger must be blocked")
+
+            // 3. Tool-based griefing: axe stripping log, hoe tilling dirt, EntityChangeBlock by player, BlockFertilize
+            val logBlock = proxyTypedBlock(world, 5, 64, 5, Material.OAK_LOG)
+            val axeStrip = PlayerInteractEvent(
+                stranger, Action.RIGHT_CLICK_BLOCK, fakeItemStack(Material.IRON_AXE), logBlock, BlockFace.UP, EquipmentSlot.HAND
+            )
+            listener.onPlayerInteract(axeStrip)
+            assertTrue(axeStrip.isCancelled, "Stripping log with axe must be blocked")
+
+            val dirtBlock = proxyTypedBlock(world, 5, 64, 5, Material.DIRT)
+            val hoeTill = PlayerInteractEvent(
+                stranger, Action.RIGHT_CLICK_BLOCK, fakeItemStack(Material.IRON_HOE), dirtBlock, BlockFace.UP, EquipmentSlot.HAND
+            )
+            listener.onPlayerInteract(hoeTill)
+            assertTrue(hoeTill.isCancelled, "Tilling dirt with hoe must be blocked")
+
+            val dummyData = proxyEntity(BlockData::class.java)
+            val playerChangeBlock = EntityChangeBlockEvent(stranger, dirtBlock, dummyData)
+            listener.onEntityChangeBlock(playerChangeBlock)
+            assertTrue(playerChangeBlock.isCancelled, "Player EntityChangeBlockEvent inside claim must be blocked")
+
+            val insideState = proxyBlockState(world, 5, 64, 5)
+            val fertilize = BlockFertilizeEvent(dirtBlock, stranger, mutableListOf(insideState))
+            listener.onBlockFertilize(fertilize)
+            assertTrue(fertilize.isCancelled, "Bonemeal fertilization inside claim must be blocked")
+
+            // 4. EntityPlaceEvent & PlayerUnleashEntityEvent
+            val boat = proxyEntityAt(Boat::class.java, Location(world, 5.0, 64.0, 5.0), world)
+            val placeBoat = EntityPlaceEvent(boat, stranger, dirtBlock, BlockFace.UP, EquipmentSlot.HAND)
+            listener.onEntityPlace(placeBoat)
+            assertTrue(placeBoat.isCancelled, "Placing boat/entity inside claim must be blocked")
+
+            val cow = proxyEntityAt(Cow::class.java, Location(world, 5.0, 64.0, 5.0), world)
+            val unleash = PlayerUnleashEntityEvent(cow, stranger)
+            listener.onUnleashEntity(unleash)
+            assertTrue(unleash.isCancelled, "Unleashing passive animal inside claim must be blocked")
+
+            // 5. HopperMinecart extracting items from claimed chest across border
+            val claimedChestHolder = proxyBlockHolder(dirtBlock)
+            val claimedChestInv = proxyInventory(claimedChestHolder)
+            val minecartLoc = Location(world, -2.0, 64.0, 5.0)
+            val hopperMinecart = proxyEntityAt(HopperMinecart::class.java, minecartLoc, world)
+            val minecartInv = proxyInventory(hopperMinecart)
+            val moveItem = InventoryMoveItemEvent(claimedChestInv, fakeItemStack(Material.DIAMOND), minecartInv, true)
+            listener.onInventoryMoveItem(moveItem)
+            assertTrue(moveItem.isCancelled, "HopperMinecart outside claim must not pull items from claimed chest")
+
+            // 6. Enemy mobs (Slime, Phantom) can be attacked inside claims, while Cow is protected
+            val slime = proxyEntityAt(Slime::class.java, Location(world, 5.0, 64.0, 5.0), world)
+            val dummyDmg = proxyEntity(DamageSource::class.java)
+            @Suppress("DEPRECATION")
+            val attackSlime = EntityDamageByEntityEvent(
+                stranger, slime, EntityDamageEvent.DamageCause.ENTITY_ATTACK, dummyDmg, 4.0
+            )
+            listener.onEntityDamageByEntity(attackSlime)
+            assertFalse(attackSlime.isCancelled, "Non-Monster Enemy mobs like Slime must remain attackable")
+
+            @Suppress("DEPRECATION")
+            val attackCow = EntityDamageByEntityEvent(
+                stranger, cow, EntityDamageEvent.DamageCause.ENTITY_ATTACK, dummyDmg, 4.0
+            )
+            listener.onEntityDamageByEntity(attackCow)
+            assertTrue(attackCow.isCancelled, "Passive animals like Cow must remain protected")
+
+            // 7. TNTPrimed PvP attribution & harmful potion key classification (1.20 - 1.21+)
+            val tnt = proxyTntPrimed(stranger, Location(world, 5.0, 64.0, 5.0), world)
+            @Suppress("DEPRECATION")
+            val tntPvp = EntityDamageByEntityEvent(
+                tnt, owner, EntityDamageEvent.DamageCause.ENTITY_EXPLOSION, dummyDmg, 10.0
+            )
+            listener.onEntityDamageByEntity(tntPvp)
+            assertTrue(tntPvp.isCancelled, "Player-sourced TNT PvP in non-PvP claim must be blocked")
+
+            assertTrue(listener.isHarmfulEffectKey("poison"))
+            assertTrue(listener.isHarmfulEffectKey("oozing"))
+            assertTrue(listener.isHarmfulEffectKey("wind_charged"))
+            assertTrue(listener.isHarmfulEffectKey("darkness"))
+            assertFalse(listener.isHarmfulEffectKey("regeneration"))
+
+            val emptyCloud = proxyEmptyCloud(stranger, Location(world, 5.0, 64.0, 5.0), world)
+            val affected = mutableListOf<LivingEntity>(owner, cow, slime)
+            listener.onAreaEffectCloudApply(AreaEffectCloudApplyEvent(emptyCloud, affected))
+            assertEquals(3, affected.size, "Non-harmful lingering cloud must not be filtered")
+
+            // 8. Shovel without claims.claim permission must not open claim creation
+            val shovelClick = PlayerInteractEvent(
+                stranger, Action.RIGHT_CLICK_BLOCK, fakeItemStack(Material.GOLDEN_SHOVEL), dirtBlock, BlockFace.UP, EquipmentSlot.HAND
+            )
+            listener.onPlayerInteract(shovelClick)
+            assertNull(sessions.state(strangerId).pendingCorner1, "Player without claims.claim must not set shovel corner")
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `findSafeTeleportLocation avoids Nether bedrock roof and MessageService escapes unsafe tags while keeping raw badge`() {
+        val nether = proxyNetherWorld("world_nether", safeFloorY = 63)
+        val safeLoc = findSafeTeleportLocation(nether, 10, 10, 70)
+        assertNotNull(safeLoc)
+        assertEquals(64.0, safeLoc!!.y, "Nether teleport must land inside cavern, never on Y=128 bedrock roof")
+
+        val dataDir = tempDir.resolve("plugin_data").toFile().apply { mkdirs() }
+        Files.copy(Path.of("src/main/resources/messages_en.yml"), File(dataDir, "messages_en.yml").toPath())
+        Files.copy(Path.of("src/main/resources/messages_ko.yml"), File(dataDir, "messages_ko.yml").toPath())
+        val fakePlugin = allocateFakeClaims(dataDir)
+        val messages = MessageService(fakePlugin)
+        messages.reload("en")
+        val rendered = messages.render(
+            "claim-hud",
+            placeholders = mapOf("owner" to "<red>Evil", "name" to "<click:run_command:/op>Base"),
+            rawPlaceholders = mapOf("badge" to "<green>[Owner]</green>"),
+        )
+        val plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(rendered)
+        assertTrue(plain.contains("<red>Evil"))
+        assertTrue(plain.contains("[Owner]"))
+        assertFalse(plain.contains("<green>[Owner]</green>"))
+    }
+
+    private fun fakeItemStack(material: Material): ItemStack = object : ItemStack() {
+        override fun getType(): Material = material
+    }
+
+    private fun allocateFakeClaims(dataDir: File? = null): Claims {
+        val instance = sun.misc.Unsafe::class.java
+            .getDeclaredField("theUnsafe")
+            .apply { isAccessible = true }
+            .get(null)
+            .let { (it as sun.misc.Unsafe).allocateInstance(Claims::class.java) as Claims }
+        if (dataDir != null) {
+            org.bukkit.plugin.java.JavaPlugin::class.java
+                .getDeclaredField("dataFolder")
+                .apply { isAccessible = true }
+                .set(instance, dataDir)
+        }
+        return instance
+    }
+
+    private fun proxyTypedBlock(world: World, x: Int, y: Int, z: Int, material: Material): Block {
+        val loc = Location(world, x.toDouble(), y.toDouble(), z.toDouble())
+        return Proxy.newProxyInstance(
+            Block::class.java.classLoader,
+            arrayOf(Block::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getWorld" -> world
+                "getLocation" -> loc
+                "getX" -> x
+                "getY" -> y
+                "getZ" -> z
+                "getType" -> material
+                else -> null
+            }
+        } as Block
+    }
+
+    private fun proxyBlockState(world: World, x: Int, y: Int, z: Int): BlockState {
+        val loc = Location(world, x.toDouble(), y.toDouble(), z.toDouble())
+        return Proxy.newProxyInstance(
+            BlockState::class.java.classLoader,
+            arrayOf(BlockState::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getWorld" -> world
+                "getLocation" -> loc
+                "getX" -> x
+                "getY" -> y
+                "getZ" -> z
+                else -> null
+            }
+        } as BlockState
+    }
+
+    private fun proxyBlockHolder(block: Block): BlockInventoryHolder =
+        Proxy.newProxyInstance(
+            BlockInventoryHolder::class.java.classLoader,
+            arrayOf(BlockInventoryHolder::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getBlock" -> block
+                else -> null
+            }
+        } as BlockInventoryHolder
+
+    private fun proxyInventory(holder: org.bukkit.inventory.InventoryHolder): Inventory =
+        Proxy.newProxyInstance(
+            Inventory::class.java.classLoader,
+            arrayOf(Inventory::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getHolder" -> holder
+                else -> null
+            }
+        } as Inventory
+
+    private fun proxyTntPrimed(source: Entity, loc: Location, world: World): TNTPrimed =
+        Proxy.newProxyInstance(
+            TNTPrimed::class.java.classLoader,
+            arrayOf(TNTPrimed::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getSource" -> source
+                "getLocation" -> loc
+                "getWorld" -> world
+                "hashCode" -> 7
+                "equals" -> false
+                else -> null
+            }
+        } as TNTPrimed
+
+    private fun proxyEmptyCloud(source: Player, loc: Location, world: World): AreaEffectCloud =
+        Proxy.newProxyInstance(
+            AreaEffectCloud::class.java.classLoader,
+            arrayOf(AreaEffectCloud::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getSource" -> source
+                "getCustomEffects" -> emptyList<PotionEffect>()
+                "getLocation" -> loc
+                "getWorld" -> world
+                "hashCode" -> 8
+                "equals" -> false
+                else -> null
+            }
+        } as AreaEffectCloud
+
+    private fun proxyNetherWorld(name: String, safeFloorY: Int): World {
+        lateinit var worldRef: World
+        worldRef = Proxy.newProxyInstance(
+            World::class.java.classLoader,
+            arrayOf(World::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getName" -> name
+                "getEnvironment" -> World.Environment.NETHER
+                "getMinHeight" -> 0
+                "getMaxHeight" -> 256
+                "getHighestBlockYAt" -> 127
+                "getBlockAt" -> {
+                    val bx = (args?.getOrNull(0) as? Int) ?: 0
+                    val by = (args?.getOrNull(1) as? Int) ?: 0
+                    val bz = (args?.getOrNull(2) as? Int) ?: 0
+                    proxyNetherBlock(worldRef, bx, by, bz, safeFloorY)
+                }
+                "hashCode" -> name.hashCode()
+                "equals" -> false
+                else -> null
+            }
+        } as World
+        return worldRef
+    }
+
+    private fun proxyNetherBlock(world: World, x: Int, y: Int, z: Int, safeFloorY: Int): Block {
+        val mat = when {
+            y == safeFloorY -> Material.NETHERRACK
+            y >= 127 || y == 0 -> Material.BEDROCK
+            y == safeFloorY + 1 || y == safeFloorY + 2 -> Material.AIR
+            else -> Material.NETHERRACK
+        }
+        val passable = y == safeFloorY + 1 || y == safeFloorY + 2
+        val loc = Location(world, x.toDouble(), y.toDouble(), z.toDouble())
+        return Proxy.newProxyInstance(
+            Block::class.java.classLoader,
+            arrayOf(Block::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getWorld" -> world
+                "getLocation" -> loc
+                "getX" -> x
+                "getY" -> y
+                "getZ" -> z
+                "getType" -> mat
+                "isSolid" -> (mat == Material.NETHERRACK || mat == Material.BEDROCK)
+                "isPassable" -> passable
+                "isLiquid" -> false
+                else -> null
+            }
+        } as Block
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun <T> proxyEntity(iface: Class<T>): T =
         Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, method, _ ->
@@ -321,7 +659,17 @@ class ProtectionLogicTest {
     }
 
     private fun proxyPlayer(uuid: UUID, name: String, world: World, actionBars: MutableList<Component>): Player {
-        val loc = Location(world, 0.0, 64.0, 0.0)
+        val loc = Location(world, 5.0, 64.0, 5.0)
+        val mainHand = fakeItemStack(Material.AIR)
+        val inv = Proxy.newProxyInstance(
+            PlayerInventory::class.java.classLoader,
+            arrayOf(PlayerInventory::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getItemInMainHand" -> mainHand
+                else -> null
+            }
+        } as PlayerInventory
         return Proxy.newProxyInstance(
             Player::class.java.classLoader,
             arrayOf(Player::class.java)
@@ -331,6 +679,7 @@ class ProtectionLogicTest {
                 "getName" -> name
                 "getWorld" -> world
                 "getLocation" -> loc
+                "getInventory" -> inv
                 "hasPermission" -> false
                 "sendActionBar" -> {
                     (args?.firstOrNull() as? Component)?.let { actionBars.add(it) }

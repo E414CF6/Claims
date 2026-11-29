@@ -1,35 +1,52 @@
 # Claims
 
-**Claims** is a preventive land protection, hierarchical trust matrix, and territory grief-prevention plugin for **Paper (`1.20.4–26.3+`)** and **Folia**.
+**Claims** is a preventive land protection, hierarchical trust matrix, and territory grief-prevention plugin for
+**Paper (`1.20.4–26.3+`)** and **Folia**.
 
-> **Companion Plugin:** Forensic block/container audit logging, rollbacks, global TNT/fire/mob guards, and death-drop protection live in [**Protector**](../Protector/README.md).
+> **Companion Plugin:** Forensic block/container audit logging, rollbacks, global TNT/fire/mob guards, and death-drop
+> protection live in [**Protector**](../Protector/README.md).
 
 ## Key Features
 
 - **Land Claiming & Subclaims**:
-  - Interactive `GOLDEN_SHOVEL` corner selection (create, resize by clicking a corner, or subdivide) and `/claims claim [radius]` quick-claim.
-  - Subclaims (`/claims subdivide`) support 3D Y-bounds and optional parent inheritance isolation (`/claims restrict`).
-  - `/claims extend [blocks]` expands or shrinks in your facing direction; `/claims abandon` and `/claims abandonall` refund claim blocks according to `abandon-refund-ratio`.
-  - Admin claims (`/claims adminclaims`) with infinite/bypassed territory protection.
+    - Interactive `GOLDEN_SHOVEL` corner selection (create, resize by clicking a corner, or subdivide) and
+      `/claims claim [radius]` quick-claim.
+    - Subclaims (`/claims subdivide`) support 3D Y-bounds and optional parent inheritance isolation
+      (`/claims restrict`).
+    - `/claims extend [blocks]` expands or shrinks in your facing direction; `/claims abandon` and `/claims abandonall`
+      refund claim blocks according to `abandon-refund-ratio`.
+    - Admin claims (`/claims adminclaims`) with infinite/bypassed territory protection.
 - **Hierarchical Trust Matrix**:
-  - Tiers (highest to lowest): `OWNER` > `MANAGE` > `BUILD` > `CONTAINER` > `ACCESS`.
-  - Supports individual players (resolved safely via online/cached lookup without blocking Mojang HTTP calls) as well as `public` trust.
-  - `/claims untrust all` clears all trust entries in the current claim.
+    - Tiers (highest to lowest): `OWNER` > `MANAGE` > `BUILD` > `CONTAINER` > `ACCESS`.
+    - Supports individual players (resolved safely via online/cached lookup without blocking Mojang HTTP calls) as well
+      as `public` trust.
+    - `/claims untrust all` clears all trust entries in the current claim.
 - **Per-Claim Protection Flags & Territory Guards**:
-  - Configurable per-claim flags: `pvp`, `explosions`, `fire_spread`, `mob_griefing`, `public_access`, `piston_cross_border`, `entry_notify`.
-  - Protects blocks, containers (chests, barrels, crafters, chiseled bookshelves, decorated pots, lecterns, campfires, beehives, cauldrons, etc.), farmland/turtle & sniffer eggs, animals/villagers/vehicles/hanging entities, bucket-entity & shearing interactions.
-  - Prevents cross-border piston pushes/pulls (including empty piston heads), cross-border liquid/dispenser/hopper transfers, cross-border tree growth (`limit-tree-growth`), non-player portals (`prevent-non-player-portals`), explosion entity/block damage, and nether-portal traps.
+    - Configurable per-claim flags: `pvp`, `explosions`, `fire_spread`, `mob_griefing`, `public_access`,
+      `piston_cross_border`, `entry_notify`.
+    - Protects blocks, containers (chests, barrels, crafters, chiseled bookshelves, decorated pots, lecterns, campfires,
+      beehives, cauldrons, etc.), farmland/turtle & sniffer eggs, animals/villagers/vehicles/hanging entities,
+      bucket-entity & shearing interactions.
+    - Prevents cross-border piston pushes/pulls (including empty piston heads), cross-border liquid/dispenser/hopper
+      transfers, cross-border tree growth (`limit-tree-growth`), non-player portals (`prevent-non-player-portals`),
+      explosion entity/block damage, and nether-portal traps.
 - **Claim Block Economy & Maintenance**:
-  - Initial claim block allowance (`initial-claim-blocks`), AFK-aware active playtime accrual (`accrual-blocks-per-hour`, capped at `max-accrued-blocks`), bonus blocks (`/claims adjustblocks`), and optional inactive claim cleanup (`unused-cleanup`).
+    - Initial claim block allowance (`initial-claim-blocks`), AFK-aware active playtime accrual
+      (`accrual-blocks-per-hour`, capped at `max-accrued-blocks`), bonus blocks (`/claims adjustblocks`), and optional
+      inactive claim cleanup (`unused-cleanup`).
 - **Visualization, HUD & Escape**:
-  - `STICK` inspection tool (or `/claims info`) with client-side glowing/particle boundary visualization (`BoundaryVisualizer`).
-  - Priority-ordered ActionBar HUD (tool preview & territory status) and optional BossBar banners (`ActionBarService`, `BossBarService`).
-  - `/claims trapped` teleports trapped players asynchronously (`teleportAsync`) to nearby safe wilderness.
+    - `STICK` inspection tool (or `/claims info`) with client-side glowing/particle boundary visualization
+      (`BoundaryVisualizer`).
+    - Priority-ordered ActionBar HUD (tool preview & territory status) and optional BossBar banners (`ActionBarService`,
+      `BossBarService`).
+    - `/claims trapped` teleports trapped players asynchronously (`teleportAsync`) to nearby safe wilderness.
 - **Multilingual & Hybrid UI (`1.20.4–26.3+`)**:
-  - English (`en`) and Korean (`ko`) locales (`messages_en.yml`, `messages_ko.yml`) using MiniMessage.
-  - Automatically uses native **Paper Dialogs (`1.21.6+`)** when supported and falls back seamlessly to **Inventory GUIs** on older versions.
+    - English (`en`) and Korean (`ko`) locales (`messages_en.yml`, `messages_ko.yml`) using MiniMessage.
+    - Automatically uses native **Paper Dialogs (`1.21.6+`)** when supported and falls back seamlessly to **Inventory
+      GUIs** on older versions.
 - **Folia & Paper Ready**:
-  - Uses `PluginScheduler` (`GlobalRegionScheduler`, `RegionScheduler`, `EntityScheduler`, `AsyncScheduler`) and `teleportAsync` across movement accrual, boundary visualization, portal rescue, and `/claims trapped`.
+    - Uses `PluginScheduler` (`GlobalRegionScheduler`, `RegionScheduler`, `EntityScheduler`, `AsyncScheduler`) and
+      `teleportAsync` across movement accrual, boundary visualization, portal rescue, and `/claims trapped`.
 
 ## Trust Tiers
 
@@ -55,7 +72,8 @@
 
 ## Commands & Permissions
 
-Root command: `/claims` (alias: `/cl`). Standalone aliases are registered dynamically into Bukkit's `CommandMap` when `command-aliases.register-standalone-aliases: true` (customizable in `command-aliases.yml` and `aliases.yml`).
+Root command: `/claims` (alias: `/cl`). Standalone aliases are registered dynamically into Bukkit's `CommandMap` when
+`command-aliases.register-standalone-aliases: true` (customizable in `command-aliases.yml` and `aliases.yml`).
 
 | Command | Aliases | Description | Permission |
 | --- | --- | --- | --- |
@@ -121,4 +139,6 @@ Requires **Java 25** (to run Gradle/Paper tooling; compiles **Java 17** compatib
 ```
 
 - Output JAR: `build/libs/Claims-1.0.0-SNAPSHOT.jar` (relocates runtime dependencies under `claims.libs.*`).
-- Tests cover claim economy & persistence (`ClaimSystemTest`), protection vectors (`ProtectionLogicTest`), dynamic alias matching (`CommandAliasTest`), module/scheduler lifecycle (`ModuleAndSchedulerTest`), and English/Korean locale key + placeholder parity (`LocaleParityTest`).
+- Tests cover claim economy & persistence (`ClaimSystemTest`), protection vectors (`ProtectionLogicTest`), dynamic alias
+  matching (`CommandAliasTest`), module/scheduler lifecycle (`ModuleAndSchedulerTest`), and English/Korean locale key +
+  placeholder parity (`LocaleParityTest`).
