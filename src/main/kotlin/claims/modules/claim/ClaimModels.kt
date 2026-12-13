@@ -12,12 +12,12 @@ import java.util.concurrent.CopyOnWriteArrayList
  * Because [isGrantedBy] compares [ordinal] values (`granted.ordinal <= this.ordinal`),
  * granting a higher tier automatically satisfies all lower-tier checks.
  */
-enum class ClaimPermission(val displayName: String, val denialKey: String) {
-    OWNER("Owner", "deny-manage"),
-    MANAGE("Manage", "deny-manage"),
-    BUILD("Build", "deny-build"),
-    CONTAINER("Container", "deny-container"),
-    ACCESS("Access", "deny-access");
+enum class ClaimPermission(val displayName: String, val denialKey: String, val labelKey: String) {
+    OWNER("Owner", "deny-manage", "perm-owner"),
+    MANAGE("Manage", "deny-manage", "perm-manage"),
+    BUILD("Build", "deny-build", "perm-build"),
+    CONTAINER("Container", "deny-container", "perm-container"),
+    ACCESS("Access", "deny-access", "perm-access");
 
     /** Returns `true` if [granted] meets or exceeds this required permission tier. */
     fun isGrantedBy(granted: ClaimPermission?): Boolean =
@@ -49,23 +49,24 @@ enum class ClaimPermission(val displayName: String, val denialKey: String) {
 /**
  * Per-claim boolean protection flags stored in `cl_claim_flags`.
  */
-enum class ClaimFlag(val key: String, val label: String) {
-    PVP("pvp", "Allow PvP"),
-    EXPLOSIONS("explosions", "Allow Explosions"),
-    FIRE_SPREAD("fire_spread", "Allow Fire Spread"),
-    MOB_GRIEFING("mob_griefing", "Allow Mob Griefing"),
-    PUBLIC_ACCESS("public_access", "Public Access"),
-    PISTON_CROSS_BORDER("piston_cross_border", "Cross-border Pistons"),
-    ENTRY_NOTIFY("entry_notify", "Entry Notification")
+enum class ClaimFlag(val key: String, val label: String, val labelKey: String) {
+    PVP("pvp", "Allow PvP", "flag-pvp"),
+    EXPLOSIONS("explosions", "Allow Explosions", "flag-explosions"),
+    FIRE_SPREAD("fire_spread", "Allow Fire Spread", "flag-fire_spread"),
+    MOB_GRIEFING("mob_griefing", "Allow Mob Griefing", "flag-mob_griefing"),
+    PUBLIC_ACCESS("public_access", "Public Access", "flag-public_access"),
+    PISTON_CROSS_BORDER("piston_cross_border", "Cross-border Pistons", "flag-piston_cross_border"),
+    ENTRY_NOTIFY("entry_notify", "Entry Notification", "flag-entry_notify"),
+    HOSTILE_SPAWNS("hostile_spawns", "Allow Hostile Mob Spawns", "flag-hostile_spawns"),
 }
 
 /**
  * Active interaction mode of a player's claim tool (e.g., `GOLDEN_SHOVEL`).
  */
-enum class ShovelMode(val label: String) {
-    BASIC("Basic"),
-    SUBDIVIDE("Subdivide"),
-    ADMIN("Admin")
+enum class ShovelMode(val label: String, val labelKey: String) {
+    BASIC("Basic", "mode-basic"),
+    SUBDIVIDE("Subdivide", "mode-subdivide"),
+    ADMIN("Admin", "mode-admin")
 }
 
 /**
@@ -160,7 +161,7 @@ class Claim(
         if (!inheritNothing) {
             parent?.flags?.get(flag)?.let { return it }
         }
-        return defaults[flag] ?: (flag == ClaimFlag.ENTRY_NOTIFY)
+        return defaults[flag] ?: (flag == ClaimFlag.ENTRY_NOTIFY || flag == ClaimFlag.HOSTILE_SPAWNS)
     }
 
     fun contains(loc: Location): Boolean {

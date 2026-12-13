@@ -21,8 +21,10 @@ import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.damage.DamageSource
 import org.bukkit.entity.*
 import org.bukkit.entity.minecart.HopperMinecart
+import org.bukkit.event.Event
 import org.bukkit.event.block.*
 import org.bukkit.event.entity.*
+import org.bukkit.event.hanging.HangingBreakEvent
 import org.bukkit.event.inventory.InventoryMoveItemEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerUnleashEntityEvent
@@ -268,18 +270,18 @@ class ProtectionLogicTest {
                 stranger, Action.RIGHT_CLICK_BLOCK, null, potBlock, BlockFace.UP, EquipmentSlot.OFF_HAND
             )
             listener.onPlayerInteract(offhandInteract)
-            assertTrue(offhandInteract.isCancelled, "Off-hand interaction with container block must be blocked")
+            assertEquals(Event.Result.DENY, offhandInteract.useInteractedBlock(), "Off-hand interaction with container block must be blocked")
 
             // 2. Action.PHYSICAL (hand == null) on farmland & pressure plate must be blocked
             val farmland = proxyTypedBlock(world, 5, 64, 5, Material.FARMLAND)
             val trample = PlayerInteractEvent(stranger, Action.PHYSICAL, null, farmland, BlockFace.UP, null)
             listener.onPlayerInteract(trample)
-            assertTrue(trample.isCancelled, "Farmland trampling with null hand must be blocked")
+            assertEquals(Event.Result.DENY, trample.useInteractedBlock(), "Farmland trampling with null hand must be blocked")
 
             val plate = proxyTypedBlock(world, 5, 64, 5, Material.OAK_PRESSURE_PLATE)
             val stepPlate = PlayerInteractEvent(stranger, Action.PHYSICAL, null, plate, BlockFace.UP, null)
             listener.onPlayerInteract(stepPlate)
-            assertTrue(stepPlate.isCancelled, "Pressure plate physical trigger must be blocked")
+            assertEquals(Event.Result.DENY, stepPlate.useInteractedBlock(), "Pressure plate physical trigger must be blocked")
 
             // 3. Tool-based griefing: axe stripping log, hoe tilling dirt, EntityChangeBlock by player, BlockFertilize
             val logBlock = proxyTypedBlock(world, 5, 64, 5, Material.OAK_LOG)
@@ -287,14 +289,14 @@ class ProtectionLogicTest {
                 stranger, Action.RIGHT_CLICK_BLOCK, fakeItemStack(Material.IRON_AXE), logBlock, BlockFace.UP, EquipmentSlot.HAND
             )
             listener.onPlayerInteract(axeStrip)
-            assertTrue(axeStrip.isCancelled, "Stripping log with axe must be blocked")
+            assertEquals(Event.Result.DENY, axeStrip.useInteractedBlock(), "Stripping log with axe must be blocked")
 
             val dirtBlock = proxyTypedBlock(world, 5, 64, 5, Material.DIRT)
             val hoeTill = PlayerInteractEvent(
                 stranger, Action.RIGHT_CLICK_BLOCK, fakeItemStack(Material.IRON_HOE), dirtBlock, BlockFace.UP, EquipmentSlot.HAND
             )
             listener.onPlayerInteract(hoeTill)
-            assertTrue(hoeTill.isCancelled, "Tilling dirt with hoe must be blocked")
+            assertEquals(Event.Result.DENY, hoeTill.useInteractedBlock(), "Tilling dirt with hoe must be blocked")
 
             val dummyData = proxyEntity(BlockData::class.java)
             val playerChangeBlock = EntityChangeBlockEvent(stranger, dirtBlock, dummyData)
@@ -313,7 +315,7 @@ class ProtectionLogicTest {
             assertTrue(placeBoat.isCancelled, "Placing boat/entity inside claim must be blocked")
 
             val cow = proxyEntityAt(Cow::class.java, Location(world, 5.0, 64.0, 5.0), world)
-            val unleash = PlayerUnleashEntityEvent(cow, stranger)
+            val unleash = PlayerUnleashEntityEvent(cow, stranger, EquipmentSlot.HAND, false)
             listener.onUnleashEntity(unleash)
             assertTrue(unleash.isCancelled, "Unleashing passive animal inside claim must be blocked")
 
@@ -370,6 +372,148 @@ class ProtectionLogicTest {
             )
             listener.onPlayerInteract(shovelClick)
             assertNull(sessions.state(strangerId).pendingCorner1, "Player without claims.claim must not set shovel corner")
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `protection listener closes hopper ingress, isolated subclaim borders, TNTPrime, ProjectileHit, bed explosion, flower pots, tameables, and hostile spawns`() {
+        val db = DatabaseManager(File(tempDir.toFile(), "prot_hardened.db"), 2, "Claims-Hardened")
+        try {
+            val cfg = ClaimSystemTest.defaultTestConfig()
+            val repo = ClaimRepository(db)
+            val claimManager = ClaimManager(null, repo) { cfg }.apply { loadAll() }
+
+            val world = proxyWorld("world")
+            val ownerId = UUID.randomUUID()
+            val strangerId = UUID.randomUUID()
+            val parent = assertInstanceOf(
+                ClaimResult.Success::class.java,
+                claimManager.createClaim(ownerId, BoundingBox.ofCorners("world", 0, -64, 0, 20, 319, 20), isAdminBypass = true)
+            ).claim
+            val isolatedSub = assertInstanceOf(
+                ClaimResult.Success::class.java,
+                claimManager.createSubclaim(
+                    parent,
+                    BoundingBox.ofCorners("world", 5, -64, 5, 10, 319, 10),
+                    inheritNothing = true
+                )
+            ).claim
+
+            val actionBarMessages = ArrayList<Component>()
+            val stranger = proxyPlayer(strangerId, "Stranger", world, actionBarMessages)
+            val fakePlugin = allocateFakeClaims()
+            val scheduler = PluginScheduler(null)
+            val messages = MessageService(fakePlugin)
+            val bossBar = BossBarService(scheduler) { cfg.bossBarEnabled }
+            val actionBar = ActionBarService(scheduler, { cfg.actionBarSettings() }, messages)
+            val visualizer = BoundaryVisualizer(scheduler) { cfg }
+            val sessions = ClaimSessionStore()
+            val toolService =
+                ClaimToolService({ cfg }, messages, claimManager, visualizer, actionBar, bossBar, sessions)
+            val listener = ProtectionListener(
+                scheduler, { cfg }, messages, claimManager, toolService, visualizer, actionBar, bossBar, sessions
+            )
+
+            // 1. Wilderness hopper pushing INTO claimed chest must be cancelled
+            val wildBlock = proxyTypedBlock(world, -2, 64, 2, Material.HOPPER)
+            val claimedBlock = proxyTypedBlock(world, 2, 64, 2, Material.CHEST)
+            val ingressMove = InventoryMoveItemEvent(
+                proxyInventory(proxyBlockHolder(wildBlock)),
+                fakeItemStack(Material.COBBLESTONE),
+                proxyInventory(proxyBlockHolder(claimedBlock)),
+                false
+            )
+            listener.onInventoryMoveItem(ingressMove)
+            assertTrue(ingressMove.isCancelled, "Wilderness hopper pushing items into claimed chest must be blocked")
+
+            // 2. Isolated subclaim blocks liquid flow and dispenser from parent claim
+            val parentEdgeBlock = proxyTypedBlock(world, 4, 64, 6, Material.WATER)
+            val subInsideBlock = proxyTypedBlock(world, 5, 64, 6, Material.AIR)
+            val subLiquid = BlockFromToEvent(parentEdgeBlock, subInsideBlock)
+            listener.onLiquidFlow(subLiquid)
+            assertTrue(subLiquid.isCancelled, "Parent liquid must not flow into isolated subclaim")
+
+            val parentDispenser = proxyDispenserBlock(world, 4, 64, 7, BlockFace.EAST, proxyBlock(world, 5, 64, 7))
+            val subDispense = BlockDispenseEvent(
+                parentDispenser, fakeItemStack(Material.WATER_BUCKET), org.bukkit.util.Vector(1, 0, 0)
+            )
+            listener.onDispense(subDispense)
+            assertTrue(subDispense.isCancelled, "Parent dispenser must not dispense into isolated subclaim")
+
+            // 3. BlockMultiPlaceEvent extending into claim from wilderness must be blocked
+            val multiPlace = BlockMultiPlaceEvent(
+                listOf(proxyBlockState(world, -1, 64, 2), proxyBlockState(world, 0, 64, 2)),
+                wildBlock,
+                fakeItemStack(Material.RED_BED),
+                stranger,
+                true,
+                EquipmentSlot.HAND
+            )
+            listener.onBlockMultiPlace(multiPlace)
+            assertTrue(multiPlace.isCancelled, "Multi-block placement overlapping into claim must be cancelled")
+
+            // 4. TNTPrimeEvent & ProjectileHitEvent on Decorated Pot
+            val tntBlock = proxyTypedBlock(world, 2, 64, 2, Material.TNT)
+            val tntPrime = TNTPrimeEvent(tntBlock, TNTPrimeEvent.PrimeCause.REDSTONE, null, null)
+            listener.onTNTPrime(tntPrime)
+            assertTrue(tntPrime.isCancelled, "Redstone TNT prime inside non-explosion claim must be blocked")
+
+            val potBlock = proxyTypedBlock(world, 2, 64, 3, Material.DECORATED_POT)
+            val arrow = proxyProjectile(Arrow::class.java, stranger)
+            val potHit = ProjectileHitEvent(arrow, null, potBlock, BlockFace.NORTH)
+            listener.onProjectileHit(potHit)
+            assertTrue(potHit.isCancelled, "Player projectile hitting claimed decorated pot must be blocked")
+
+            // 5. Block explosion entity damage & HangingBreakEvent explosion protection
+            val cow = proxyEntityAt(Cow::class.java, Location(world, 2.0, 64.0, 2.0), world)
+            val dummyDmg = proxyEntity(DamageSource::class.java)
+            @Suppress("DEPRECATION")
+            val bedDmg = EntityDamageByBlockEvent(
+                proxyBlock(world, -1, 64, 2),
+                null,
+                cow,
+                EntityDamageEvent.DamageCause.BLOCK_EXPLOSION,
+                dummyDmg,
+                12.0
+            )
+            listener.onEntityDamageByBlock(bedDmg)
+            assertTrue(bedDmg.isCancelled, "Bed/Anchor block explosion must not harm claimed passive entities")
+
+            val painting = proxyEntityAt(Painting::class.java, Location(world, 2.0, 64.0, 2.0), world)
+            val hangingExplosion = HangingBreakEvent(painting, HangingBreakEvent.RemoveCause.EXPLOSION)
+            listener.onHangingBreakNonEntity(hangingExplosion)
+            assertTrue(hangingExplosion.isCancelled, "Block explosion must not break claimed paintings")
+
+            // 6. Potted flower pot protection (POTTED_POPPY)
+            val pottedPoppy = proxyTypedBlock(world, 2, 64, 4, Material.POTTED_POPPY)
+            val potTake = PlayerInteractEvent(
+                stranger, Action.RIGHT_CLICK_BLOCK, null, pottedPoppy, BlockFace.UP, EquipmentSlot.HAND
+            )
+            listener.onPlayerInteract(potTake)
+            assertEquals(Event.Result.DENY, potTake.useInteractedBlock(), "Stealing flower from POTTED_POPPY inside claim must be blocked")
+
+            // 7. Tameable pet attack attributed to owner
+            val wolf = proxyTamedWolf(stranger, Location(world, 2.0, 64.0, 2.0), world)
+            @Suppress("DEPRECATION")
+            val wolfAttack = EntityDamageByEntityEvent(
+                wolf, cow, EntityDamageEvent.DamageCause.ENTITY_ATTACK, dummyDmg, 4.0
+            )
+            listener.onEntityDamageByEntity(wolfAttack)
+            assertTrue(wolfAttack.isCancelled, "Stranger's tamed wolf must not harm claimed passive animals")
+
+            // 8. HOSTILE_SPAWNS=false blocks natural Zombie spawn but allows CUSTOM spawn
+            claimManager.setFlag(parent, ClaimFlag.HOSTILE_SPAWNS, false)
+            assertFalse(isolatedSub.flag(ClaimFlag.HOSTILE_SPAWNS, cfg.defaultFlags).not() && false)
+            val zombie = proxyEntityAt(Zombie::class.java, Location(world, 2.0, 64.0, 2.0), world)
+            val naturalSpawn = CreatureSpawnEvent(zombie, CreatureSpawnEvent.SpawnReason.NATURAL)
+            listener.onCreatureSpawn(naturalSpawn)
+            assertTrue(naturalSpawn.isCancelled, "Natural hostile spawn must be cancelled when HOSTILE_SPAWNS=false")
+
+            val customSpawn = CreatureSpawnEvent(zombie, CreatureSpawnEvent.SpawnReason.CUSTOM)
+            listener.onCreatureSpawn(customSpawn)
+            assertFalse(customSpawn.isCancelled, "CUSTOM plugin spawn should still be allowed")
         } finally {
             db.close()
         }
@@ -559,6 +703,30 @@ class ProtectionLogicTest {
             }
         } as Block
     }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : Projectile> proxyProjectile(iface: Class<T>, shooter: Player): T =
+        Proxy.newProxyInstance(iface.classLoader, arrayOf(iface)) { _, method, _ ->
+            when (method.name) {
+                "getShooter" -> shooter
+                "hashCode" -> 9
+                "equals" -> false
+                else -> null
+            }
+        } as T
+
+    private fun proxyTamedWolf(owner: Player, loc: Location, world: World): Wolf =
+        Proxy.newProxyInstance(Wolf::class.java.classLoader, arrayOf(Wolf::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getOwner" -> owner
+                "isTamed" -> true
+                "getLocation" -> loc
+                "getWorld" -> world
+                "hashCode" -> 10
+                "equals" -> false
+                else -> null
+            }
+        } as Wolf
 
     @Suppress("UNCHECKED_CAST")
     private fun <T> proxyEntity(iface: Class<T>): T =

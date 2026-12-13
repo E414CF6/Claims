@@ -33,19 +33,53 @@ class RootCommandExecutor(
             permission = userPermission,
             aliases = listOf("?"),
             standaloneByDefault = false,
-        ) { sender, _ ->
+            descriptionKey = "cmd-desc-help",
+        ) { sender, args ->
             val visible = host.commandRegistry.allSubcommands()
                 .filter { !commandAliases.isBaseDisabled(it.name) }
                 .filter { it.permission == null || sender.hasPermission(it.permission) }
-            host.messages.sendRaw(
+
+            val pageSize = 10
+            val totalPages = maxOf(1, (visible.size + pageSize - 1) / pageSize)
+            val showAll = args.firstOrNull()?.equals("all", ignoreCase = true) == true
+            val page = if (showAll) 1 else (args.firstOrNull()?.toIntOrNull() ?: 1).coerceIn(1, totalPages)
+            val slice = if (showAll) visible else visible.drop((page - 1) * pageSize).take(pageSize)
+
+            host.messages.send(
                 sender,
-                "<gradient:#38bdf8:#818cf8><bold>${host.pluginDisplayName} Commands</bold></gradient> <gray>(/$short):</gray>"
+                "help-header",
+                mapOf("plugin" to host.pluginDisplayName, "cmd" to short, "page" to page, "total" to totalPages)
             )
-            for (sub in visible) {
+            for (sub in slice) {
+                val desc = sub.descriptionKey?.let { key ->
+                    val raw = host.messages.raw(key)
+                    if (raw == key) sub.description else raw
+                } ?: sub.description
+                val suggest = "/$short ${sub.name} "
+                val hoverHint = host.messages.escape(host.messages.raw("help-click-hint"))
+                val safeDesc = host.messages.escape(desc)
+                val line = "<click:suggest_command:'$suggest'><hover:show_text:'<gray>$hoverHint</gray>'><aqua>/$short ${sub.name}</aqua> <dark_gray>-</dark_gray> <gray>$safeDesc</gray></hover></click>"
+                host.messages.sendRaw(sender, line, withPrefix = false)
+            }
+            if (!showAll && totalPages > 1) {
+                val prevBtn = if (page > 1) {
+                    "<click:run_command:'/$short help ${page - 1}'><aqua>${host.messages.raw("help-prev")}</aqua></click>"
+                } else {
+                    "<dark_gray>${host.messages.raw("help-prev")}</dark_gray>"
+                }
+                val nextBtn = if (page < totalPages) {
+                    "<click:run_command:'/$short help ${page + 1}'><aqua>${host.messages.raw("help-next")}</aqua></click>"
+                } else {
+                    "<dark_gray>${host.messages.raw("help-next")}</dark_gray>"
+                }
                 host.messages.sendRaw(
                     sender,
-                    "<aqua>/$short ${sub.name}</aqua> <dark_gray>-</dark_gray> <gray>${sub.description}</gray>",
-                    withPrefix = false,
+                    host.messages.raw("help-footer")
+                        .replace("{prev}", prevBtn)
+                        .replace("{next}", nextBtn)
+                        .replace("{page}", page.toString())
+                        .replace("{total}", totalPages.toString()),
+                    withPrefix = false
                 )
             }
             true
@@ -57,6 +91,7 @@ class RootCommandExecutor(
             permission = userPermission,
             aliases = listOf("gui"),
             standaloneByDefault = false,
+            descriptionKey = "cmd-desc-menu",
         ) { sender, _ ->
             val player = sender as? Player ?: run {
                 host.messages.send(sender, "player-only")
@@ -71,6 +106,7 @@ class RootCommandExecutor(
             description = "Open the Admin Control Panel GUI",
             permission = host.adminPermission,
             standaloneByDefault = false,
+            descriptionKey = "cmd-desc-admin",
         ) { sender, _ ->
             val player = sender as? Player ?: run {
                 host.messages.send(sender, "player-only")
@@ -85,6 +121,7 @@ class RootCommandExecutor(
             description = "View ${host.pluginDisplayName} module and service status",
             permission = host.adminPermission,
             standaloneByDefault = false,
+            descriptionKey = "cmd-desc-status",
         ) { sender, _ ->
             statusReporter(sender)
             true
@@ -95,19 +132,21 @@ class RootCommandExecutor(
             description = "List active standalone and custom aliases",
             permission = host.adminPermission,
             standaloneByDefault = false,
+            descriptionKey = "cmd-desc-aliases",
         ) { sender, _ ->
             val regular = commandAliases.getRegularAliases()
             val custom = commandAliases.getCustomAliases()
             val enabledRegular = regular.values.count { it.enabled }
-            host.messages.sendRaw(
+            host.messages.send(
                 sender,
-                "<aqua>Dynamic Aliases:</aqua> <white>$enabledRegular/${regular.size}</white> standalone, <white>${custom.size}</white> custom."
+                "aliases-summary",
+                mapOf("enabled" to enabledRegular, "total" to regular.size, "custom" to custom.size)
             )
             if (custom.isNotEmpty()) {
                 for ((k, cmds) in custom) {
                     host.messages.sendRaw(
                         sender,
-                        "<gray>- /$k -></gray> <white>${cmds.joinToString(" | ")}</white>",
+                        "<gray>- /$k -></gray> <white>${host.messages.escape(cmds.joinToString(" | "))}</white>",
                         withPrefix = false
                     )
                 }
@@ -120,6 +159,7 @@ class RootCommandExecutor(
             description = "Manage custom command aliases (add/remove/list)",
             permission = host.adminPermission,
             standaloneByDefault = false,
+            descriptionKey = "cmd-desc-alias",
             tabCompleter = SubcommandTabCompleter { _, args ->
                 when (args.size) {
                     0, 1 -> listOf("add", "remove", "list")
@@ -135,46 +175,43 @@ class RootCommandExecutor(
         ) { sender, args ->
             if (args.isEmpty() || args[0].equals("list", ignoreCase = true)) {
                 val custom = commandAliases.getCustomAliases()
-                host.messages.sendRaw(
+                host.messages.send(
                     sender,
-                    "<aqua>Custom Aliases (${custom.size}):</aqua> <white>${
-                        custom.keys.joinToString(", ").ifEmpty { "none" }
-                    }</white>"
+                    "alias-list",
+                    mapOf("count" to custom.size, "items" to custom.keys.joinToString(", ").ifEmpty { "-" })
                 )
                 return@registerSubcommand true
             }
             when (args[0].lowercase(Locale.ROOT)) {
                 "add" -> {
                     if (args.size < 3) {
-                        host.messages.sendRaw(sender, "<yellow>Usage: /$short alias add <name> <command...></yellow>")
+                        host.messages.send(sender, "usage-alias-add", mapOf("cmd" to short))
                         return@registerSubcommand true
                     }
                     val aliasName = args[1]
                     val targetCmd = args.drop(2).joinToString(" ")
                     commandAliases.setCustomAlias(aliasName, listOf(targetCmd))
-                    host.messages.sendRaw(
+                    host.messages.send(
                         sender,
-                        "<green>Registered custom alias <white>/$aliasName</white> -> <aqua>$targetCmd</aqua></green>"
+                        "alias-added",
+                        mapOf("alias" to aliasName, "target" to targetCmd)
                     )
                 }
 
                 "remove", "del", "delete" -> {
                     if (args.size < 2) {
-                        host.messages.sendRaw(sender, "<yellow>Usage: /$short alias remove <name></yellow>")
+                        host.messages.send(sender, "usage-alias-remove", mapOf("cmd" to short))
                         return@registerSubcommand true
                     }
                     val aliasName = args[1]
                     if (commandAliases.removeCustomAlias(aliasName)) {
-                        host.messages.sendRaw(
-                            sender,
-                            "<yellow>Removed custom alias <white>/$aliasName</white>.</yellow>"
-                        )
+                        host.messages.send(sender, "alias-removed", mapOf("alias" to aliasName))
                     } else {
-                        host.messages.sendRaw(sender, "<red>Custom alias <white>/$aliasName</white> not found.</red>")
+                        host.messages.send(sender, "alias-not-found", mapOf("alias" to aliasName))
                     }
                 }
 
-                else -> host.messages.sendRaw(sender, "<yellow>Usage: /$short alias <add|remove|list></yellow>")
+                else -> host.messages.send(sender, "usage-alias", mapOf("cmd" to short))
             }
             true
         }
@@ -184,6 +221,7 @@ class RootCommandExecutor(
             description = "Reload ${host.pluginDisplayName} config, messages, modules, and command aliases",
             permission = host.adminPermission,
             standaloneByDefault = false,
+            descriptionKey = "cmd-desc-reload",
         ) { sender, _ ->
             host.reloadAll()
             host.messages.send(sender, "reload-done")
@@ -213,9 +251,10 @@ class RootCommandExecutor(
                 .filter { !commandAliases.isBaseDisabled(it.name) }
                 .filter { it.permission == null || sender.hasPermission(it.permission) }
                 .joinToString(", ") { it.name }
-            host.messages.sendRaw(
+            host.messages.send(
                 sender,
-                "<aqua>/$short</aqua> <gray>(Dashboard) |</gray> <white>$available</white>"
+                "unknown-subcommand",
+                mapOf("cmd" to short, "available" to available)
             )
             return true
         }

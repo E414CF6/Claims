@@ -4,18 +4,20 @@
 **Paper (`1.20.4–26.3+`)** and **Folia**.
 
 > **Companion Plugin:** Forensic block/container audit logging, rollbacks, global TNT/fire/mob guards, and death-drop
-> protection live in [**Protector**](../Protector/README.md).
+> protection live in [**Protector**](https://github.com/E414CF6/Protector).
 
 ## Key Features
 
 - **Land Claiming & Subclaims**:
     - Interactive `GOLDEN_SHOVEL` corner selection (create, resize by clicking a corner, or subdivide) and
       `/claims claim [radius]` quick-claim.
-    - Subclaims (`/claims subdivide`) support 3D Y-bounds and optional parent inheritance isolation
+    - Subclaims (`/claims subdivide`) automatically span full parent height (2D) on flat-ground clicks or 3D Y-bounds
+      when Y differs or while sneaking (`subclaim-auto-full-height`), with optional parent isolation
       (`/claims restrict`).
     - `/claims extend [blocks]` expands or shrinks in your facing direction; `/claims abandon` and `/claims abandonall`
       refund claim blocks according to `abandon-refund-ratio`.
-    - Admin claims (`/claims adminclaims`) with infinite/bypassed territory protection.
+    - Admin claims (`/claims adminclaims`), configurable per-player claim count cap (`max-claims-per-player`), and an
+      in-game Admin Claim Browser (`/claims admin`).
 - **Hierarchical Trust Matrix**:
     - Tiers (highest to lowest): `OWNER` > `MANAGE` > `BUILD` > `CONTAINER` > `ACCESS`.
     - Supports individual players (resolved safely via online/cached lookup without blocking Mojang HTTP calls) as well
@@ -23,27 +25,33 @@
     - `/claims untrust all` clears all trust entries in the current claim.
 - **Per-Claim Protection Flags & Territory Guards**:
     - Configurable per-claim flags: `pvp`, `explosions`, `fire_spread`, `mob_griefing`, `public_access`,
-      `piston_cross_border`, `entry_notify`.
-    - Protects blocks, containers (chests, barrels, crafters, chiseled bookshelves, decorated pots, lecterns, campfires,
-      beehives, cauldrons, etc.), farmland/turtle & sniffer eggs, animals/villagers/vehicles/hanging entities,
-      bucket-entity & shearing interactions.
-    - Prevents cross-border piston pushes/pulls (including empty piston heads), cross-border liquid/dispenser/hopper
-      transfers, cross-border tree growth (`limit-tree-growth`), non-player portals (`prevent-non-player-portals`),
-      explosion entity/block damage, and nether-portal traps.
-- **Claim Block Economy & Maintenance**:
+      `piston_cross_border`, `entry_notify`, `hostile_spawns`.
+    - Protects blocks (including multi-block beds/doors), containers (chests, entity containers, crafters, chiseled
+      bookshelves, decorated pots, lecterns, campfires, beehives, cauldrons, potted flower pots), farmland/turtle &
+      sniffer eggs, animals/villagers/vehicles/hanging entities, bucket-entity & shearing interactions.
+    - Prevents cross-border piston pushes/pulls (including empty piston heads), bidirectional cross-border hopper
+      transfers, isolated subclaim border leaks, TNT priming, projectile/wind-charge block destruction, block-explosion
+      entity/hanging damage, tameable pet attacks, non-player portals, and nether-portal traps.
+- **Claim Block Economy, API & Maintenance**:
     - Initial claim block allowance (`initial-claim-blocks`), AFK-aware active playtime accrual
-      (`accrual-blocks-per-hour`, capped at `max-accrued-blocks`), bonus blocks (`/claims adjustblocks`), and optional
-      inactive claim cleanup (`unused-cleanup`).
+      (`accrual-blocks-per-hour`, capped at `max-accrued-blocks`), bonus blocks (`/claims adjustblocks`),
+      `/claims blocks` balance inspection, and optional inactive claim cleanup (`unused-cleanup`).
+    - Public `ClaimsAPI` registered in Bukkit `ServicesManager` and Bukkit events (`ClaimCreateEvent`,
+      `ClaimResizeEvent`, `ClaimDeleteEvent`, `ClaimTrustChangeEvent`, `ClaimFlagChangeEvent`, `ClaimTransferEvent`,
+      `ClaimEnterEvent`, `ClaimExitEvent`).
 - **Visualization, HUD & Escape**:
-    - `STICK` inspection tool (or `/claims info`) with client-side glowing/particle boundary visualization
-      (`BoundaryVisualizer`).
+    - `STICK` inspection tool (or `/claims info`) with client-side glowing/particle boundary visualization,
+      distance-sorted
+      nearby claim highlighting, and live shovel selection preview particles (`BoundaryVisualizer`).
     - Priority-ordered ActionBar HUD (tool preview & territory status) and optional BossBar banners (`ActionBarService`,
       `BossBarService`).
-    - `/claims trapped` teleports trapped players asynchronously (`teleportAsync`) to nearby safe wilderness.
+    - `/claims trapped` teleports trapped players asynchronously (`teleportAsync` + async chunk prep) to nearby safe
+      wilderness.
 - **Multilingual & Hybrid UI (`1.20.4–26.3+`)**:
-    - English (`en`) and Korean (`ko`) locales (`messages_en.yml`, `messages_ko.yml`) using MiniMessage.
+    - Full English (`en`) and Korean (`ko`) localization across messages, HUDs, GUIs, Dialogs, and `/claims help` with
+      bundled resource fallback (`messages_en.yml`, `messages_ko.yml`).
     - Automatically uses native **Paper Dialogs (`1.21.6+`)** when supported and falls back seamlessly to **Inventory
-      GUIs** on older versions.
+      GUIs + Chat Input Prompts** on older versions.
 - **Folia & Paper Ready**:
     - Uses `PluginScheduler` (`GlobalRegionScheduler`, `RegionScheduler`, `EntityScheduler`, `AsyncScheduler`) and
       `teleportAsync` across movement accrual, boundary visualization, portal rescue, and `/claims trapped`.
@@ -69,6 +77,7 @@
 | `public-access` | `false` | Grant `ACCESS` permission to all players by default |
 | `piston-cross-border` | `false` | Allow pistons outside the claim to push/pull across the claim boundary |
 | `entry-notify` | `true` | Show the claim's custom entry greeting when entering |
+| `hostile-spawns` | `true` | Allow hostile mobs (`Enemy`) to spawn naturally inside the claim |
 
 ## Commands & Permissions
 
@@ -81,6 +90,7 @@ Root command: `/claims` (alias: `/cl`). Standalone aliases are registered dynami
 | `/claims help` | `?` | List commands available to you | `claims.use` |
 | `/claims info` | `inspect` | Inspect the claim you are standing in | `claims.use` |
 | `/claims list` | `claimslist` | Browse claims you own or are trusted in | `claims.use` |
+| `/claims blocks [player]` | `claimblocks`, `cb` | View claim block balances and claim limits | `claims.use` |
 | `/claims trapped` | — | Escape to nearby wilderness if trapped | `claims.use` |
 | `/claims cancel` | — | Cancel active selection and clear visualization | `claims.use` |
 | `/claims claim [radius]` | — | Claim a square area centered on your position | `claims.claim` |
@@ -106,14 +116,15 @@ Root command: `/claims` (alias: `/cl`). Standalone aliases are registered dynami
 
 ```text
 src/main/kotlin/claims/
-├── Claims.kt                         # JavaPlugin bootstrap & lifecycle
+├── Claims.kt                         # JavaPlugin bootstrap, ClaimsAPI registration & lifecycle
+├── api/                              # Public ClaimsAPI facade & Bukkit custom claim events
 ├── core/                             # Reusable plugin infrastructure (module-agnostic)
 │   ├── ClaimsContext.kt              # Service composition root
 │   ├── CoreHost.kt                   # Minimal host contract for core services
 │   ├── command/                      # CommandRegistry, RootCommandExecutor, dynamic aliases & macros
 │   ├── compat/                       # Reflective Paper Dialog & Folia capability probes
 │   ├── config/                       # Validated config.yml model
-│   ├── locale/                       # MiniMessage YAML localization + fallback
+│   ├── locale/                       # MiniMessage YAML localization + bundled resource fallback
 │   ├── module/                       # FeatureModule lifecycle registry
 │   ├── scheduler/                    # Paper/Folia/Coroutine scheduler bridge
 │   ├── storage/                      # HikariCP + SQLite WAL manager
@@ -121,13 +132,15 @@ src/main/kotlin/claims/
 └── modules/claim/                    # Land claim feature module
     ├── ClaimModels.kt                # Claim, BoundingBox, ClaimPermission, ClaimFlag, PlayerClaimData
     ├── ClaimRepository.kt            # SQLite persistence (cl_claims, cl_claim_trusts, cl_claim_flags, cl_player_claim_data)
-    ├── ClaimManager.kt               # Chunk spatial index, accrual, cleanup, claim lifecycle
+    ├── ClaimManager.kt               # Chunk spatial index, accrual, cleanup, limits, claim lifecycle
     ├── ClaimSessionStore.kt          # Per-player tool/bypass/HUD session state
     ├── ClaimToolService.kt           # Shovel & inspect-stick workflows
-    ├── BoundaryVisualizer.kt         # Client-side block/particle boundary renderer
-    ├── ProtectionListener.kt         # World, block, entity, container, explosion, piston & portal protection
-    ├── ClaimModule.kt                # Subcommand registration & HUD providers
-    └── ui/                           # ClaimMenus (Inventory GUI) & ClaimDialogs/PaperClaimDialogs
+    ├── BoundaryVisualizer.kt         # Client-side block/particle boundary & live preview renderer
+    ├── ProtectionListener.kt         # World, block, entity, container, explosion, projectile & spawn protection
+    ├── ClaimCommands.kt              # All /claims feature subcommands & tab completion
+    ├── ClaimHudController.kt         # ActionBar/BossBar territory HUD & enter/exit events
+    ├── ClaimModule.kt                # Module wiring & lifecycle
+    └── ui/                           # ClaimMenus (Inventory GUI), ChatInputPrompt & ClaimDialogs/PaperClaimDialogs
 ```
 
 ## Building & Testing

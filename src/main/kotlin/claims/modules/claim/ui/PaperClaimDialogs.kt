@@ -23,6 +23,7 @@ internal class PaperClaimDialogs(
     private val claimManager: ClaimManager,
     private val sessions: ClaimSessionStore,
     private val onReopenClaimDetail: (Player, Claim) -> Unit,
+    private val onReopenTrustMenu: (Player, Claim) -> Unit,
 ) {
     private fun oneShotOptions(): ClickCallback.Options =
         ClickCallback.Options.builder().uses(1).build()
@@ -30,58 +31,32 @@ internal class PaperClaimDialogs(
     private fun isBypassing(player: Player): Boolean =
         sessions.state(player.uniqueId).adminBypass && player.hasPermission("claims.admin")
 
+    private fun buildFlagInputs(claim: Claim, defaults: Map<ClaimFlag, Boolean>): List<DialogInput> =
+        ClaimFlag.entries.map { flag ->
+            DialogInput.bool(flag.key, messages.render("dialog-flag-${flag.key}"))
+                .initial(claim.flag(flag, defaults))
+                .onTrue("true")
+                .onFalse("false")
+                .build()
+        }
+
     fun openClaimSettingsDialog(player: Player, claim: Claim) {
         val cfg = configProvider()
         val inputs = listOf(
-            DialogInput.text("name", messages.renderRaw("<aqua>Claim Name</aqua>"))
+            DialogInput.text("name", messages.render("dialog-settings-name-label"))
                 .width(260)
                 .initial(claim.name)
                 .maxLength(48)
                 .build(),
-            DialogInput.text("greeting", messages.renderRaw("<aqua>Entry Greeting (leave blank for none)</aqua>"))
+            DialogInput.text("greeting", messages.render("dialog-settings-greeting-label"))
                 .width(260)
                 .initial(claim.greeting ?: "")
                 .maxLength(100)
                 .build(),
-            DialogInput.bool("pvp", messages.renderRaw("<red>Allow PvP Inside Claim</red>"))
-                .initial(claim.flag(ClaimFlag.PVP, cfg.defaultFlags))
-                .onTrue("true")
-                .onFalse("false")
-                .build(),
-            DialogInput.bool("explosions", messages.renderRaw("<gold>Allow Explosion Damage</gold>"))
-                .initial(claim.flag(ClaimFlag.EXPLOSIONS, cfg.defaultFlags))
-                .onTrue("true")
-                .onFalse("false")
-                .build(),
-            DialogInput.bool("fire_spread", messages.renderRaw("<yellow>Allow Fire Spread</yellow>"))
-                .initial(claim.flag(ClaimFlag.FIRE_SPREAD, cfg.defaultFlags))
-                .onTrue("true")
-                .onFalse("false")
-                .build(),
-            DialogInput.bool("mob_griefing", messages.renderRaw("<green>Allow Mob Griefing</green>"))
-                .initial(claim.flag(ClaimFlag.MOB_GRIEFING, cfg.defaultFlags))
-                .onTrue("true")
-                .onFalse("false")
-                .build(),
-            DialogInput.bool("public_access", messages.renderRaw("<aqua>Allow Public Door/Button Access</aqua>"))
-                .initial(claim.flag(ClaimFlag.PUBLIC_ACCESS, cfg.defaultFlags))
-                .onTrue("true")
-                .onFalse("false")
-                .build(),
-            DialogInput.bool("piston_cross_border", messages.renderRaw("<gold>Allow Cross-Border Pistons</gold>"))
-                .initial(claim.flag(ClaimFlag.PISTON_CROSS_BORDER, cfg.defaultFlags))
-                .onTrue("true")
-                .onFalse("false")
-                .build(),
-            DialogInput.bool("entry_notify", messages.renderRaw("<light_purple>Show Entry Notification</light_purple>"))
-                .initial(claim.flag(ClaimFlag.ENTRY_NOTIFY, cfg.defaultFlags))
-                .onTrue("true")
-                .onFalse("false")
-                .build(),
-        )
+        ) + buildFlagInputs(claim, cfg.defaultFlags)
 
-        val saveBtn = ActionButton.builder(messages.renderRaw("<green>✔ Save Settings</green>"))
-            .width(130)
+        val saveBtn = ActionButton.builder(messages.render("dialog-settings-save-btn"))
+            .width(140)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
                 val live = claimManager.getClaimById(claim.id)
@@ -97,32 +72,33 @@ internal class PaperClaimDialogs(
                 val newGreeting = response.getText("greeting")?.trim()
                 claimManager.updateMetadata(live, newName, newGreeting)
 
-                response.getBoolean("pvp")?.let { claimManager.setFlag(live, ClaimFlag.PVP, it) }
-                response.getBoolean("explosions")?.let { claimManager.setFlag(live, ClaimFlag.EXPLOSIONS, it) }
-                response.getBoolean("fire_spread")?.let { claimManager.setFlag(live, ClaimFlag.FIRE_SPREAD, it) }
-                response.getBoolean("mob_griefing")?.let { claimManager.setFlag(live, ClaimFlag.MOB_GRIEFING, it) }
-                response.getBoolean("public_access")?.let { claimManager.setFlag(live, ClaimFlag.PUBLIC_ACCESS, it) }
-                response.getBoolean("piston_cross_border")
-                    ?.let { claimManager.setFlag(live, ClaimFlag.PISTON_CROSS_BORDER, it) }
-                response.getBoolean("entry_notify")?.let { claimManager.setFlag(live, ClaimFlag.ENTRY_NOTIFY, it) }
+                for (flag in ClaimFlag.entries) {
+                    response.getBoolean(flag.key)?.let { claimManager.setFlag(live, flag, it) }
+                }
 
-                messages.sendRaw(p, "<green>Saved settings for claim [<white>${messages.escape(live.name)}</white>].</green>")
+                messages.send(p, "dialog-settings-saved", mapOf("name" to live.name))
                 onReopenClaimDetail(p, live)
             }, oneShotOptions()))
             .build()
 
-        val cancelBtn = ActionButton.builder(messages.renderRaw("<gray>Close</gray>")).width(110).build()
+        val cancelBtn = ActionButton.builder(messages.render("ui-close-plain")).width(110).build()
 
         val dialog = Dialog.create { factory ->
             factory.empty()
                 .base(
-                    DialogBase.builder(messages.renderRaw("<gradient:#38bdf8:#818cf8><bold>Claim Settings</bold></gradient>"))
+                    DialogBase.builder(messages.render("dialog-settings-title"))
                         .canCloseWithEscape(true)
                         .body(
                             listOf(
                                 DialogBody.plainMessage(
-                                    messages.renderRaw(
-                                        "<gray>Claim ID:</gray> <white>#${claim.id}</white>  <gray>| Size:</gray> <white>${claim.bounds.width}×${claim.bounds.length} (${claim.bounds.area} blocks)</white>"
+                                    messages.render(
+                                        "dialog-settings-body",
+                                        mapOf(
+                                            "id" to claim.id,
+                                            "w" to claim.bounds.width,
+                                            "l" to claim.bounds.length,
+                                            "area" to claim.bounds.area,
+                                        )
                                     )
                                 )
                             )
@@ -139,38 +115,38 @@ internal class PaperClaimDialogs(
         val tierOptions = listOf(
             SingleOptionDialogInput.OptionEntry.create(
                 "ACCESS",
-                messages.renderRaw("<gray>Access (Doors / Buttons / Levers)</gray>"),
+                messages.render("dialog-trust-opt-access"),
                 false
             ),
             SingleOptionDialogInput.OptionEntry.create(
                 "CONTAINER",
-                messages.renderRaw("<gold>Container (Chests / Animals / Crops)</gold>"),
+                messages.render("dialog-trust-opt-container"),
                 false
             ),
             SingleOptionDialogInput.OptionEntry.create(
                 "BUILD",
-                messages.renderRaw("<green>Build (Place / Break Blocks)</green>"),
+                messages.render("dialog-trust-opt-build"),
                 true
             ),
             SingleOptionDialogInput.OptionEntry.create(
                 "MANAGE",
-                messages.renderRaw("<aqua>Manage (Edit Trusts & Settings)</aqua>"),
+                messages.render("dialog-trust-opt-manage"),
                 false
             )
         )
 
         val inputs = listOf(
-            DialogInput.text("target", messages.renderRaw("<aqua>Player Name (or 'public' for everyone)</aqua>"))
+            DialogInput.text("target", messages.render("dialog-trust-target-label"))
                 .width(240)
                 .initial("")
                 .maxLength(32)
                 .build(),
-            DialogInput.singleOption("tier", messages.renderRaw("<aqua>Trust Level</aqua>"), tierOptions)
+            DialogInput.singleOption("tier", messages.render("dialog-trust-tier-label"), tierOptions)
                 .width(240)
                 .build()
         )
 
-        val confirmBtn = ActionButton.builder(messages.renderRaw("<green>✔ Grant Trust</green>"))
+        val confirmBtn = ActionButton.builder(messages.render("dialog-trust-confirm-btn"))
             .width(130)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
@@ -185,37 +161,45 @@ internal class PaperClaimDialogs(
                 }
                 val rawTarget = response.getText("target")?.trim().orEmpty()
                 if (rawTarget.isEmpty()) {
-                    messages.sendRaw(p, "<red>Please enter a target player name.</red>")
+                    messages.send(p, "dialog-enter-player-name")
                     return@customClick
                 }
                 val tierName = response.getText("tier") ?: "BUILD"
                 val perm = runCatching { ClaimPermission.valueOf(tierName) }.getOrDefault(ClaimPermission.BUILD)
-                val key = if (rawTarget.equals("public", ignoreCase = true)) {
-                    Claim.PUBLIC_KEY
+                val (key, displayTarget) = if (rawTarget.equals("public", ignoreCase = true)) {
+                    Claim.PUBLIC_KEY to "public"
                 } else {
                     val offline = resolveKnownPlayer(rawTarget)
                     if (offline == null) {
                         messages.send(p, "player-not-found", mapOf("target" to rawTarget))
                         return@customClick
                     }
-                    offline.uniqueId.toString()
+                    offline.uniqueId.toString() to (offline.name ?: rawTarget)
                 }
-                claimManager.setTrust(live, key, perm)
-                messages.send(p, "trust-updated", mapOf("target" to rawTarget, "level" to perm.displayName))
+                if (claimManager.setTrust(live, key, perm)) {
+                    messages.send(
+                        p,
+                        "trust-updated",
+                        mapOf("target" to displayTarget, "level" to messages.raw(perm.labelKey))
+                    )
+                    onReopenTrustMenu(p, live)
+                } else {
+                    messages.send(p, "claim-cancelled-by-plugin")
+                }
             }, oneShotOptions()))
             .build()
 
-        val cancelBtn = ActionButton.builder(messages.renderRaw("<gray>Cancel</gray>")).width(100).build()
+        val cancelBtn = ActionButton.builder(messages.render("ui-cancel-plain")).width(100).build()
 
         val dialog = Dialog.create { factory ->
             factory.empty()
                 .base(
-                    DialogBase.builder(messages.renderRaw("<aqua><bold>Add Claim Trust</bold></aqua>"))
+                    DialogBase.builder(messages.render("dialog-trust-title"))
                         .canCloseWithEscape(true)
                         .body(
                             listOf(
                                 DialogBody.plainMessage(
-                                    messages.renderRaw("<gray>Target Claim:</gray> <white>${messages.escape(claim.name)}</white>")
+                                    messages.render("dialog-trust-body", mapOf("name" to claim.name))
                                 )
                             )
                         )
@@ -228,13 +212,13 @@ internal class PaperClaimDialogs(
     }
 
     fun openTransferClaimDialog(player: Player, claim: Claim) {
-        val input = DialogInput.text("target", messages.renderRaw("<aqua>New Owner Player Name</aqua>"))
+        val input = DialogInput.text("target", messages.render("dialog-transfer-target-label"))
             .width(240)
             .initial("")
             .maxLength(32)
             .build()
 
-        val confirmBtn = ActionButton.builder(messages.renderRaw("<gold>✔ Transfer Ownership</gold>"))
+        val confirmBtn = ActionButton.builder(messages.render("dialog-transfer-confirm-btn"))
             .width(150)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
@@ -249,7 +233,7 @@ internal class PaperClaimDialogs(
                 }
                 val targetName = response.getText("target")?.trim().orEmpty()
                 if (targetName.isEmpty()) {
-                    messages.sendRaw(p, "<red>Please enter a target player name.</red>")
+                    messages.send(p, "dialog-enter-player-name")
                     return@customClick
                 }
                 val offline = resolveKnownPlayer(targetName)
@@ -257,22 +241,25 @@ internal class PaperClaimDialogs(
                     messages.send(p, "player-not-found", mapOf("target" to targetName))
                     return@customClick
                 }
-                claimManager.transferClaim(live, offline.uniqueId)
-                messages.send(p, "claim-transferred", mapOf("target" to (offline.name ?: targetName)))
+                if (claimManager.transferClaim(live, offline.uniqueId)) {
+                    messages.send(p, "claim-transferred", mapOf("target" to (offline.name ?: targetName)))
+                } else {
+                    messages.send(p, "claim-cancelled-by-plugin")
+                }
             }, oneShotOptions()))
             .build()
 
-        val cancelBtn = ActionButton.builder(messages.renderRaw("<gray>Cancel</gray>")).width(100).build()
+        val cancelBtn = ActionButton.builder(messages.render("ui-cancel-plain")).width(100).build()
 
         val dialog = Dialog.create { factory ->
             factory.empty()
                 .base(
-                    DialogBase.builder(messages.renderRaw("<gold><bold>Transfer Claim Ownership</bold></gold>"))
+                    DialogBase.builder(messages.render("dialog-transfer-title"))
                         .canCloseWithEscape(true)
                         .body(
                             listOf(
                                 DialogBody.plainMessage(
-                                    messages.renderRaw("<yellow>Warning:</yellow> <gray>Ownership of <white>${messages.escape(claim.name)}</white> and all its subclaims will be transferred.</gray>")
+                                    messages.render("dialog-transfer-body", mapOf("name" to claim.name))
                                 )
                             )
                         )
@@ -285,20 +272,21 @@ internal class PaperClaimDialogs(
     }
 
     fun openSubclaimSettingsDialog(player: Player, subclaim: Claim) {
+        val cfg = configProvider()
         val inputs = listOf(
-            DialogInput.text("name", messages.renderRaw("<aqua>Subclaim Name</aqua>"))
+            DialogInput.text("name", messages.render("dialog-subclaim-name-label"))
                 .width(240)
                 .initial(subclaim.name)
                 .maxLength(48)
                 .build(),
-            DialogInput.bool("inheritNothing", messages.renderRaw("<red>Block Parent Inheritance (Isolated)</red>"))
+            DialogInput.bool("inheritNothing", messages.render("dialog-subclaim-isolate-label"))
                 .initial(subclaim.inheritNothing)
                 .onTrue("true")
                 .onFalse("false")
                 .build()
-        )
+        ) + buildFlagInputs(subclaim, cfg.defaultFlags)
 
-        val saveBtn = ActionButton.builder(messages.renderRaw("<green>✔ Save</green>"))
+        val saveBtn = ActionButton.builder(messages.render("dialog-subclaim-save-btn"))
             .width(120)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
@@ -314,21 +302,34 @@ internal class PaperClaimDialogs(
                 val newName = response.getText("name")?.trim()?.takeIf { it.isNotEmpty() } ?: live.name
                 val isolate = response.getBoolean("inheritNothing") ?: live.inheritNothing
                 claimManager.updateMetadata(live, newName, live.greeting, isolate)
-                messages.send(p, "subclaim-restricted", mapOf("state" to if (isolate) "Isolated" else "Inheriting"))
+
+                for (flag in ClaimFlag.entries) {
+                    val newVal = response.getBoolean(flag.key) ?: continue
+                    val currentVal = live.flag(flag, cfg.defaultFlags)
+                    if (newVal != currentVal || live.flags.containsKey(flag)) {
+                        claimManager.setFlag(live, flag, newVal)
+                    }
+                }
+                val stateLabel = messages.raw(if (isolate) "state-isolated" else "state-inheriting")
+                messages.send(p, "subclaim-restricted", mapOf("state" to stateLabel))
+                onReopenClaimDetail(p, live)
             }, oneShotOptions()))
             .build()
 
-        val cancelBtn = ActionButton.builder(messages.renderRaw("<gray>Cancel</gray>")).width(100).build()
+        val cancelBtn = ActionButton.builder(messages.render("ui-cancel-plain")).width(100).build()
 
         val dialog = Dialog.create { factory ->
             factory.empty()
                 .base(
-                    DialogBase.builder(messages.renderRaw("<light_purple><bold>Subclaim Settings</bold></light_purple>"))
+                    DialogBase.builder(messages.render("dialog-subclaim-title"))
                         .canCloseWithEscape(true)
                         .body(
                             listOf(
                                 DialogBody.plainMessage(
-                                    messages.renderRaw("<gray>Parent Claim:</gray> <white>${messages.escape(subclaim.parent?.name ?: "-")}</white>")
+                                    messages.render(
+                                        "dialog-subclaim-body",
+                                        mapOf("parent" to (subclaim.parent?.name ?: "-"))
+                                    )
                                 )
                             )
                         )
@@ -342,14 +343,14 @@ internal class PaperClaimDialogs(
 
     fun openAdminClaimBlocksDialog(player: Player) {
         val inputs = listOf(
-            DialogInput.text("target", messages.renderRaw("<aqua>Target Player Name</aqua>"))
+            DialogInput.text("target", messages.render("dialog-admin-blocks-target-label"))
                 .width(240)
                 .initial(player.name)
                 .maxLength(32)
                 .build(),
             DialogInput.numberRange(
                 "amount",
-                messages.renderRaw("<aqua>Bonus Claim Blocks Delta</aqua>"),
+                messages.render("dialog-admin-blocks-amount-label"),
                 -5000f,
                 10000f
             )
@@ -360,7 +361,7 @@ internal class PaperClaimDialogs(
                 .build()
         )
 
-        val applyBtn = ActionButton.builder(messages.renderRaw("<green>✔ Apply Adjustment</green>"))
+        val applyBtn = ActionButton.builder(messages.render("dialog-admin-blocks-apply-btn"))
             .width(150)
             .action(DialogAction.customClick({ response, audience ->
                 val p = audience as? Player ?: return@customClick
@@ -387,17 +388,17 @@ internal class PaperClaimDialogs(
             }, oneShotOptions()))
             .build()
 
-        val cancelBtn = ActionButton.builder(messages.renderRaw("<gray>Close</gray>")).width(100).build()
+        val cancelBtn = ActionButton.builder(messages.render("ui-close-plain")).width(100).build()
 
         val dialog = Dialog.create { factory ->
             factory.empty()
                 .base(
-                    DialogBase.builder(messages.renderRaw("<red><bold>Admin: Adjust Claim Blocks</bold></red>"))
+                    DialogBase.builder(messages.render("dialog-admin-blocks-title"))
                         .canCloseWithEscape(true)
                         .body(
                             listOf(
                                 DialogBody.plainMessage(
-                                    messages.renderRaw("<gray>Add or subtract bonus claim blocks for a player.</gray>")
+                                    messages.render("dialog-admin-blocks-body")
                                 )
                             )
                         )

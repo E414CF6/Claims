@@ -1,9 +1,15 @@
 package claims
 
+import claims.api.ClaimCreateEvent
+import claims.api.ClaimDeleteEvent
+import claims.api.ClaimFlagChangeEvent
+import claims.api.ClaimTrustChangeEvent
+import claims.api.ClaimsApiImpl
 import claims.core.config.ClaimsConfig
 import claims.core.storage.DatabaseManager
 import claims.modules.claim.*
 import org.bukkit.Material
+import org.bukkit.event.Event
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -12,6 +18,8 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Path
 import java.util.*
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 class ClaimSystemTest {
     private lateinit var db: DatabaseManager
@@ -224,6 +232,96 @@ class ClaimSystemTest {
         assertFalse(persisted.trusts.containsKey(friend1.toString()))
     }
 
+    @Test
+    fun `maxClaimsPerPlayer limit, HOSTILE_SPAWNS default, concurrent createSubclaim, and ClaimsAPI events work`() {
+        val limitedCfg = defaultTestConfig().copy(maxClaimsPerPlayer = 2)
+        val emitted = Collections.synchronizedList(mutableListOf<Event>())
+        var cancelCreate = false
+        var cancelTrust = false
+        var cancelDelete = false
+
+        val apiManager = ClaimManager(
+            scheduler = null,
+            repository = repo,
+            eventDispatcher = { ev ->
+                emitted += ev
+                if (ev is ClaimCreateEvent && cancelCreate) ev.isCancelled = true
+                if (ev is ClaimTrustChangeEvent && cancelTrust) ev.isCancelled = true
+                if (ev is ClaimDeleteEvent && cancelDelete) ev.isCancelled = true
+            },
+            configProvider = { limitedCfg },
+        ).apply { loadAll() }
+
+        val api = ClaimsApiImpl(apiManager)
+        val owner = UUID.randomUUID()
+        val guest = UUID.randomUUID()
+
+        val c1 = assertInstanceOf(
+            ClaimResult.Success::class.java,
+            api.createClaim(owner, BoundingBox.ofCorners("world", 0, -64, 0, 9, 319, 9))
+        ).claim
+        assertTrue(c1.flag(ClaimFlag.HOSTILE_SPAWNS, limitedCfg.defaultFlags), "HOSTILE_SPAWNS defaults to true")
+
+        assertInstanceOf(
+            ClaimResult.Success::class.java,
+            api.createClaim(owner, BoundingBox.ofCorners("world", 20, -64, 0, 29, 319, 9))
+        )
+
+        val thirdFail = assertInstanceOf(
+            ClaimResult.Failure::class.java,
+            api.createClaim(owner, BoundingBox.ofCorners("world", 40, -64, 0, 49, 319, 9))
+        )
+        assertEquals(ClaimResult.Reason.MAX_CLAIMS_REACHED, thirdFail.reason)
+
+        // Admin bypass ignores maxClaimsPerPlayer
+        val bypassClaim = assertInstanceOf(
+            ClaimResult.Success::class.java,
+            api.createClaim(owner, BoundingBox.ofCorners("world", 40, -64, 0, 49, 319, 9), adminBypass = true)
+        ).claim
+
+        // Cancelled ClaimCreateEvent prevents creation
+        cancelCreate = true
+        val cancelledCreate = assertInstanceOf(
+            ClaimResult.Failure::class.java,
+            api.createClaim(owner, BoundingBox.ofCorners("world", 60, -64, 0, 69, 319, 9), adminBypass = true)
+        )
+        assertEquals(ClaimResult.Reason.CANCELLED_BY_EVENT, cancelledCreate.reason)
+        cancelCreate = false
+
+        // Cancelled ClaimTrustChangeEvent & ClaimDeleteEvent preserve state
+        cancelTrust = true
+        assertFalse(apiManager.setTrust(c1, guest.toString(), ClaimPermission.BUILD))
+        assertFalse(c1.hasPermission(guest, ClaimPermission.BUILD))
+        cancelTrust = false
+
+        assertTrue(apiManager.setFlag(c1, ClaimFlag.HOSTILE_SPAWNS, false))
+        assertTrue(emitted.any { it is ClaimFlagChangeEvent && it.flag == ClaimFlag.HOSTILE_SPAWNS && !it.newValue })
+
+        cancelDelete = true
+        assertEquals(0, api.deleteClaim(bypassClaim))
+        assertNotNull(api.getClaimById(bypassClaim.id))
+        cancelDelete = false
+        assertTrue(api.deleteClaim(bypassClaim) > 0)
+
+        // Concurrent createSubclaim on overlapping region allows only one winner
+        val bigParent = assertInstanceOf(
+            ClaimResult.Success::class.java,
+            api.createClaim(UUID.randomUUID(), BoundingBox.ofCorners("world", 200, -64, 200, 240, 319, 240), adminBypass = true)
+        ).claim
+        val pool = Executors.newFixedThreadPool(6)
+        try {
+            val subBounds = BoundingBox.ofCorners("world", 205, -64, 205, 215, 319, 215)
+            val results = pool.invokeAll((0 until 6).map {
+                Callable { apiManager.createSubclaim(bigParent, subBounds) }
+            }).map { it.get() }
+            assertEquals(1, results.count { it is ClaimResult.Success })
+            assertEquals(5, results.count { it is ClaimResult.Failure && it.reason == ClaimResult.Reason.OVERLAPS_EXISTING })
+            assertEquals(1, bigParent.children.size)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     companion object {
         fun defaultTestConfig(): ClaimsConfig = ClaimsConfig(
             language = "en",
@@ -247,7 +345,8 @@ class ClaimSystemTest {
                 ClaimFlag.MOB_GRIEFING to false,
                 ClaimFlag.PUBLIC_ACCESS to false,
                 ClaimFlag.PISTON_CROSS_BORDER to false,
-                ClaimFlag.ENTRY_NOTIFY to true
+                ClaimFlag.ENTRY_NOTIFY to true,
+                ClaimFlag.HOSTILE_SPAWNS to true,
             ),
         )
     }

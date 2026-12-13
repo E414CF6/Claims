@@ -23,6 +23,7 @@ data class RegisteredSubcommand(
     val nonStandaloneAliases: Set<String> = emptySet(),
     val executor: SubcommandExecutor,
     val tabCompleter: SubcommandTabCompleter? = null,
+    val descriptionKey: String? = null,
 )
 
 /**
@@ -46,6 +47,7 @@ class CommandRegistry {
         standaloneByDefault: Boolean = true,
         nonStandaloneAliases: Collection<String> = emptyList(),
         tabCompleter: SubcommandTabCompleter? = null,
+        descriptionKey: String? = null,
         executor: SubcommandExecutor,
     ) {
         val key = name.trim().lowercase(Locale.ROOT)
@@ -65,6 +67,7 @@ class CommandRegistry {
             nonStandaloneAliases = cleanNonStandalone,
             executor = executor,
             tabCompleter = tabCompleter,
+            descriptionKey = descriptionKey,
         )
         aliasLookup[key] = key
         for (alias in cleanAliases) {

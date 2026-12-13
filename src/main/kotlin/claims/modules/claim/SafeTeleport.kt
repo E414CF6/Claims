@@ -1,8 +1,62 @@
 package claims.modules.claim
 
+import claims.core.scheduler.PluginScheduler
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.World
+import org.bukkit.entity.Player
+
+/**
+ * Asynchronously prepares the target chunk (when supported), resolves a safe standing location
+ * on the region/main thread, teleports [player] via `teleportAsync`, and invokes [onSuccess]
+ * or [onFailure] based on the real teleport outcome.
+ */
+fun teleportSafelyAsync(
+    scheduler: PluginScheduler,
+    player: Player,
+    world: World,
+    x: Int,
+    z: Int,
+    preferredY: Int,
+    onSuccess: () -> Unit = {},
+    onFailure: () -> Unit = {},
+) {
+    val probe = Location(world, x + 0.5, preferredY.toDouble(), z + 0.5)
+    val dispatchToRegion = {
+        scheduler.runAtLocation(probe) {
+            if (!player.isOnline) return@runAtLocation
+            val dest = findSafeTeleportLocation(world, x, z, preferredY)
+            if (dest == null) {
+                onFailure()
+                return@runAtLocation
+            }
+            player.teleportAsync(dest).thenAccept { ok ->
+                if (!player.isOnline) return@thenAccept
+                if (ok) onSuccess() else onFailure()
+            }
+        }
+    }
+
+    val chunkX = x shr 4
+    val chunkZ = z shr 4
+    val loaded = runCatching { world.isChunkLoaded(chunkX, chunkZ) }.getOrDefault(true)
+    if (loaded) {
+        dispatchToRegion()
+    } else {
+        val future = runCatching { world.getChunkAtAsync(chunkX, chunkZ) }.getOrNull()
+        if (future != null) {
+            future.whenComplete { _, err ->
+                if (err != null) {
+                    if (player.isOnline) onFailure()
+                } else {
+                    dispatchToRegion()
+                }
+            }
+        } else {
+            dispatchToRegion()
+        }
+    }
+}
 
 /**
  * Finds a safe standing location at block column `(x, z)` in [world], avoiding the Nether

@@ -17,6 +17,7 @@ import org.bukkit.event.Listener
 import org.bukkit.event.block.*
 import org.bukkit.event.entity.*
 import org.bukkit.event.hanging.HangingBreakByEntityEvent
+import org.bukkit.event.hanging.HangingBreakEvent
 import org.bukkit.event.hanging.HangingPlaceEvent
 import org.bukkit.event.inventory.InventoryMoveItemEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
@@ -84,6 +85,16 @@ class ProtectionListener(
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onBlockMultiPlace(event: BlockMultiPlaceEvent) {
+        for (state in event.replacedBlockStates) {
+            if (!checkPermission(event.player, state.location, ClaimPermission.BUILD)) {
+                event.isCancelled = true
+                return
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onSignChange(event: SignChangeEvent) {
         if (!checkPermission(event.player, event.block.location, ClaimPermission.BUILD)) {
             event.isCancelled = true
@@ -129,16 +140,21 @@ class ProtectionListener(
         if (event.hand != EquipmentSlot.HAND && event.hand != EquipmentSlot.OFF_HAND) return
         val cfg = configProvider()
 
-        if (event.action == Action.RIGHT_CLICK_BLOCK && event.hand == EquipmentSlot.HAND && block != null) {
+        if ((event.action == Action.RIGHT_CLICK_BLOCK || event.action == Action.RIGHT_CLICK_AIR) &&
+            event.hand == EquipmentSlot.HAND
+        ) {
             val mainHandType = player.inventory.itemInMainHand.type
-            if (mainHandType == cfg.claimTool && player.hasPermission("claims.claim")) {
+            if (event.action == Action.RIGHT_CLICK_BLOCK && block != null &&
+                mainHandType == cfg.claimTool && player.hasPermission("claims.claim")
+            ) {
                 event.isCancelled = true
                 toolService.handleShovelRightClick(player, block.location)
                 return
             }
             if (mainHandType == cfg.inspectTool && player.hasPermission("claims.use")) {
+                val targetLoc = block?.location ?: player.location
                 event.isCancelled = true
-                toolService.handleInspectStick(player, block.location)
+                toolService.handleInspectStick(player, targetLoc)
                 return
             }
         }
@@ -170,8 +186,10 @@ class ProtectionListener(
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onInventoryOpen(event: InventoryOpenEvent) {
         val player = event.player as? Player ?: return
-        val holder = event.inventory.holder as? BlockInventoryHolder ?: return
-        if (!checkPermission(player, holder.block.location, ClaimPermission.CONTAINER)) {
+        val holder = event.inventory.holder ?: return
+        if (holder is Player) return
+        val loc = inventoryHolderLocation(holder) ?: return
+        if (!checkPermission(player, loc, ClaimPermission.CONTAINER)) {
             event.isCancelled = true
         }
     }
@@ -179,11 +197,12 @@ class ProtectionListener(
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onInventoryMoveItem(event: InventoryMoveItemEvent) {
         val srcLoc = inventoryHolderLocation(event.source.holder) ?: return
-        if (!isWorldActive(srcLoc.world?.name)) return
         val dstLoc = inventoryHolderLocation(event.destination.holder) ?: return
-        val srcClaim = claimManager.getClaimAt(srcLoc) ?: return
+        if (!isWorldActive(srcLoc.world?.name) && !isWorldActive(dstLoc.world?.name)) return
+        val srcClaim = claimManager.getClaimAt(srcLoc)
         val dstClaim = claimManager.getClaimAt(dstLoc)
-        if (dstClaim == null) {
+        if (srcClaim == null && dstClaim == null) return
+        if (srcClaim == null || dstClaim == null) {
             event.isCancelled = true
             return
         }
@@ -207,9 +226,9 @@ class ProtectionListener(
         if (!isWorldActive(fromBlock.world.name)) return
         val dispenser = fromBlock.blockData as? Dispenser ?: return
         val toBlock = fromBlock.getRelative(dispenser.facing)
-        val fromClaim = claimManager.getTopLevelClaimAt(fromBlock.world.name, fromBlock.x, fromBlock.z)
-        val toClaim = claimManager.getTopLevelClaimAt(toBlock.world.name, toBlock.x, toBlock.z)
-        if (toClaim != null && toClaim.id != fromClaim?.id) {
+        val fromClaim = claimManager.getClaimAt(fromBlock.location)
+        val toClaim = claimManager.getClaimAt(toBlock.location)
+        if (isBorderProtected(fromClaim, toClaim)) {
             event.isCancelled = true
         }
     }
@@ -218,19 +237,21 @@ class ProtectionListener(
     fun onStructureGrow(event: StructureGrowEvent) {
         val cfg = configProvider()
         if (!cfg.limitTreeGrowth || !cfg.isWorldEnabled(event.world.name)) return
-        val sourceClaim =
-            claimManager.getTopLevelClaimAt(event.world.name, event.location.blockX, event.location.blockZ)
+        val sourceClaim = claimManager.getClaimAt(event.location)
         val placer = event.player
 
         event.blocks.removeIf { blockState ->
-            val targetClaim = claimManager.getTopLevelClaimAt(event.world.name, blockState.x, blockState.z)
-            if (targetClaim == null || targetClaim.id == sourceClaim?.id) {
+            val targetClaim = claimManager.getClaimAt(blockState.location)
+            if (!isBorderProtected(sourceClaim, targetClaim)) {
                 false
             } else if (placer == null) {
-                val sameOwner = sourceClaim?.ownerId != null && sourceClaim.ownerId == targetClaim.ownerId
+                val srcTop = sourceClaim?.parent ?: sourceClaim
+                val dstTop = targetClaim?.parent ?: targetClaim
+                val sameOwner = srcTop?.ownerId != null && dstTop != null && srcTop.ownerId == dstTop.ownerId &&
+                    sourceClaim?.inheritNothing != true && targetClaim?.inheritNothing != true
                 !sameOwner
             } else {
-                !targetClaim.hasPermission(placer.uniqueId, ClaimPermission.BUILD, isBypassing(placer))
+                targetClaim != null && !targetClaim.hasPermission(placer.uniqueId, ClaimPermission.BUILD, isBypassing(placer))
             }
         }
     }
@@ -274,8 +295,11 @@ class ProtectionListener(
                         player.uniqueId, ClaimPermission.ACCESS, isBypassing(player)
                     )
                 ) {
-                    player.teleportAsync(returnLoc)
-                    messages.send(player, "portal-trap-rescued")
+                    player.teleportAsync(returnLoc).thenAccept { ok ->
+                        if (ok && player.isOnline) {
+                            messages.send(player, "portal-trap-rescued")
+                        }
+                    }
                 }
             }
         }
@@ -298,8 +322,11 @@ class ProtectionListener(
                         scheduler.runAtLocation(probeLoc) {
                             val safeLoc = findSafeTeleportLocation(player.world, safeX, safeZ, player.location.blockY)
                                 ?: return@runAtLocation
-                            player.teleportAsync(safeLoc)
-                            messages.send(player, "portal-trap-rescued")
+                            player.teleportAsync(safeLoc).thenAccept { ok ->
+                                if (ok && player.isOnline) {
+                                    messages.send(player, "portal-trap-rescued")
+                                }
+                            }
                         }
                     }
                 }
@@ -352,11 +379,10 @@ class ProtectionListener(
                 !claim.hasPermission(player.uniqueId, ClaimPermission.BUILD, isBypassing(player))
             }
         } else {
-            val sourceClaim = claimManager.getTopLevelClaimAt(event.block.world.name, event.block.x, event.block.z)
+            val sourceClaim = claimManager.getClaimAt(event.block.location)
             event.blocks.removeIf { blockState ->
-                val targetClaim = claimManager.getTopLevelClaimAt(event.block.world.name, blockState.x, blockState.z)
-                targetClaim != null && targetClaim.id != sourceClaim?.id &&
-                    (sourceClaim?.ownerId == null || sourceClaim.ownerId != targetClaim.ownerId)
+                val targetClaim = claimManager.getClaimAt(blockState.location)
+                isBorderProtected(sourceClaim, targetClaim)
             }
         }
     }
@@ -505,6 +531,17 @@ class ProtectionListener(
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onHangingBreakNonEntity(event: HangingBreakEvent) {
+        if (event is HangingBreakByEntityEvent) return
+        if (event.cause != HangingBreakEvent.RemoveCause.EXPLOSION) return
+        if (!isWorldActive(event.entity.world.name)) return
+        val claim = claimManager.getClaimAt(event.entity.location) ?: return
+        if (!claim.flag(ClaimFlag.EXPLOSIONS, configProvider().defaultFlags)) {
+            event.isCancelled = true
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onVehicleDamage(event: VehicleDamageEvent) {
         val attacker = resolvePlayerDamager(event.attacker) ?: return
         if (!checkPermission(attacker, event.vehicle.location, ClaimPermission.CONTAINER)) {
@@ -557,6 +594,86 @@ class ProtectionListener(
                     event.isCancelled = true
                 }
             }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onEntityDamageByBlock(event: EntityDamageByBlockEvent) {
+        if (event.cause != EntityDamageEvent.DamageCause.BLOCK_EXPLOSION) return
+        val target = event.entity
+        if (target is Enemy || target is Player) return
+        if (!isWorldActive(target.world.name)) return
+        val claim = claimManager.getClaimAt(target.location) ?: return
+        if (!claim.flag(ClaimFlag.EXPLOSIONS, configProvider().defaultFlags)) {
+            event.isCancelled = true
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onTNTPrime(event: TNTPrimeEvent) {
+        if (!isWorldActive(event.block.world.name)) return
+        val claim = claimManager.getClaimAt(event.block.location) ?: return
+        val player = resolvePlayerDamager(event.primingEntity)
+        if (player != null) {
+            if (!claim.hasPermission(player.uniqueId, ClaimPermission.BUILD, isBypassing(player))) {
+                actionBar.sendDenial(player, "deny-build", mapOf("owner" to claim.ownerName()))
+                event.isCancelled = true
+            }
+            return
+        }
+        if (!claim.flag(ClaimFlag.EXPLOSIONS, configProvider().defaultFlags)) {
+            event.isCancelled = true
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onProjectileHit(event: ProjectileHitEvent) {
+        val hitBlock = event.hitBlock ?: return
+        if (!isWorldActive(hitBlock.world.name)) return
+        val claim = claimManager.getClaimAt(hitBlock.location) ?: return
+        val type = hitBlock.type
+        val projectile = event.entity
+        val shooter = projectile.shooter as? Player
+        val defaults = configProvider().defaultFlags
+
+        val required: ClaimPermission? = when {
+            type in PROJECTILE_DESTRUCTIBLE_BLOCKS -> ClaimPermission.BUILD
+            type == Material.CAMPFIRE || type == Material.SOUL_CAMPFIRE || isCandleBlock(type) ->
+                ClaimPermission.BUILD
+            type == Material.BELL || type == Material.TARGET || isButtonBlock(type) ||
+                type == Material.LEVER || type == Material.TRIPWIRE -> ClaimPermission.ACCESS
+            projectile is Fireball -> classifyBlockInteraction(hitBlock)
+            else -> null
+        }
+        if (required == null) return
+
+        if (shooter != null) {
+            if (!claim.hasPermission(shooter.uniqueId, required, isBypassing(shooter))) {
+                actionBar.sendDenial(shooter, required.denialKey, mapOf("owner" to claim.ownerName()))
+                event.isCancelled = true
+            }
+            return
+        }
+
+        if (type == Material.TNT && !claim.flag(ClaimFlag.EXPLOSIONS, defaults)) {
+            event.isCancelled = true
+        } else if ((type in PROJECTILE_DESTRUCTIBLE_BLOCKS) && !claim.flag(ClaimFlag.MOB_GRIEFING, defaults)) {
+            event.isCancelled = true
+        } else if ((type == Material.CAMPFIRE || type == Material.SOUL_CAMPFIRE || isCandleBlock(type)) &&
+            !claim.flag(ClaimFlag.FIRE_SPREAD, defaults)
+        ) {
+            event.isCancelled = true
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    fun onCreatureSpawn(event: CreatureSpawnEvent) {
+        if (event.entity !is Enemy) return
+        if (event.spawnReason.name !in HOSTILE_SPAWN_REASON_NAMES) return
+        if (!isWorldActive(event.location.world?.name)) return
+        val claim = claimManager.getClaimAt(event.location) ?: return
+        if (!claim.flag(ClaimFlag.HOSTILE_SPAWNS, configProvider().defaultFlags)) {
+            event.isCancelled = true
         }
     }
 
@@ -645,9 +762,9 @@ class ProtectionListener(
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onLiquidFlow(event: BlockFromToEvent) {
         if (!isWorldActive(event.block.world.name)) return
-        val fromClaim = claimManager.getTopLevelClaimAt(event.block.world.name, event.block.x, event.block.z)
-        val toClaim = claimManager.getTopLevelClaimAt(event.toBlock.world.name, event.toBlock.x, event.toBlock.z)
-        if (toClaim != null && toClaim.id != fromClaim?.id) {
+        val fromClaim = claimManager.getClaimAt(event.block.location)
+        val toClaim = claimManager.getClaimAt(event.toBlock.location)
+        if (isBorderProtected(fromClaim, toClaim)) {
             event.isCancelled = true
         }
     }
@@ -694,12 +811,24 @@ class ProtectionListener(
         claimManager.clearTracking(player.uniqueId)
     }
 
+    private fun isBorderProtected(fromClaim: Claim?, toClaim: Claim?): Boolean {
+        if (toClaim == null) return false
+        if (fromClaim != null && fromClaim.id == toClaim.id) return false
+        val fromTop = fromClaim?.parent ?: fromClaim
+        val toTop = toClaim.parent ?: toClaim
+        if (fromTop?.id != toTop.id) {
+            if (toClaim.inheritNothing || fromClaim?.inheritNothing == true) return true
+            return !(fromTop != null && fromTop.ownerId != null && fromTop.ownerId == toTop.ownerId)
+        }
+        return toClaim.inheritNothing || (fromClaim != null && fromClaim.inheritNothing)
+    }
+
     private inline fun checkPistonBoundary(piston: Block, affected: List<Block>, cancel: () -> Unit) {
         val defaults = configProvider().defaultFlags
-        val pistonClaim = claimManager.getTopLevelClaimAt(piston.world.name, piston.x, piston.z)
+        val pistonClaim = claimManager.getClaimAt(piston.location)
         for (b in affected) {
-            val targetClaim = claimManager.getTopLevelClaimAt(b.world.name, b.x, b.z)
-            if (targetClaim != null && targetClaim.id != pistonClaim?.id) {
+            val targetClaim = claimManager.getClaimAt(b.location)
+            if (targetClaim != null && isBorderProtected(pistonClaim, targetClaim)) {
                 if (!targetClaim.flag(ClaimFlag.PISTON_CROSS_BORDER, defaults)) {
                     cancel()
                     return
@@ -714,6 +843,7 @@ class ProtectionListener(
             is Player -> entity
             is Projectile -> entity.shooter as? Player
             is TNTPrimed -> resolvePlayerDamager(entity.source, depth + 1)
+            is Tameable -> entity.owner as? Player
             else -> null
         }
     }
@@ -764,6 +894,10 @@ class ProtectionListener(
     private fun isLogBlock(type: Material): Boolean =
         if (hasServerTags()) Tag.LOGS.isTagged(type) else type.name.endsWith("_LOG") || type.name.endsWith("_WOOD")
 
+    private fun isFlowerPotBlock(type: Material): Boolean =
+        if (hasServerTags()) type == Material.FLOWER_POT || Tag.FLOWER_POTS.isTagged(type)
+        else type == Material.FLOWER_POT || type.name.startsWith("POTTED_")
+
     private fun classifyBlockInteraction(block: Block): ClaimPermission? {
         val type = block.type
         if (block.state is BlockInventoryHolder) return ClaimPermission.CONTAINER
@@ -776,7 +910,7 @@ class ProtectionListener(
             return ClaimPermission.ACCESS
         }
         if (type == Material.ANVIL || type == Material.CHIPPED_ANVIL || type == Material.DAMAGED_ANVIL ||
-            type == Material.BEACON || type == Material.LECTERN || type == Material.FLOWER_POT ||
+            type == Material.BEACON || type == Material.LECTERN || isFlowerPotBlock(type) ||
             type == Material.CAULDRON || type == Material.WATER_CAULDRON ||
             type == Material.LAVA_CAULDRON || type == Material.POWDER_SNOW_CAULDRON ||
             type == Material.JUKEBOX || type == Material.SWEET_BERRY_BUSH ||
@@ -824,6 +958,27 @@ class ProtectionListener(
             Material.FARMLAND,
             Material.TURTLE_EGG,
             Material.SNIFFER_EGG,
+        )
+
+        private val PROJECTILE_DESTRUCTIBLE_BLOCKS = setOf(
+            Material.DECORATED_POT,
+            Material.CHORUS_FLOWER,
+            Material.POINTED_DRIPSTONE,
+            Material.TNT,
+        )
+
+        private val HOSTILE_SPAWN_REASON_NAMES = setOf(
+            "NATURAL",
+            "JOCKEY",
+            "CHUNK_GEN",
+            "SPAWNER",
+            "REINFORCEMENTS",
+            "PATROL",
+            "RAID",
+            "VILLAGE_INVASION",
+            "NETHER_PORTAL",
+            "SILVERFISH_BLOCK",
+            "TRIAL_SPAWNER",
         )
 
         private val TILLABLE_BLOCKS = setOf(

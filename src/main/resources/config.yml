@@ -1,128 +1,197 @@
 # ==============================================================================
-# Claims Plugin Configuration
+# Claims Plugin Configuration (config.yml)
 # ==============================================================================
 # Preventive land protection, hierarchical trust matrix, and territory guards
-# for Paper (1.20.4 - 26.3+) and Folia.
+# for Paper (1.20.4 - 26.3+) and Folia regionized multithreading.
 #
-# Reload changes in-game with: /claims reload (requires claims.admin)
+# Related files inside plugins/Claims/:
+#   - messages_en.yml / messages_ko.yml : MiniMessage localization & GUI text
+#   - command-aliases.yml               : Standalone command toggles (/claim, /trust, ...)
+#   - aliases.yml                       : Custom multi-step command aliases & macros
+#   - claims.db                         : SQLite database (WAL mode)
+#
+# Reload most settings live in-game with: /claims reload (permission: claims.admin)
+# Note: `modules.*.enabled` and `database.*` changes require a server restart.
 # ==============================================================================
 
-# Locale used for player messages and HUD text.
-# Bundled options: "en" (messages_en.yml), "ko" (messages_ko.yml).
-# Missing keys automatically fall back to messages_en.yml.
+# ------------------------------------------------------------------------------
+# [1] General & Localization
+# ------------------------------------------------------------------------------
+# Active locale for chat messages, HUDs, GUIs, Dialogs, and /claims help.
+#   Bundled locales : "en" (English), "ko" (Korean)
+#   Fallback order  : disk messages_<lang>.yml -> JAR messages_<lang>.yml
+#                     -> disk messages_en.yml -> JAR messages_en.yml
+# You may also add a custom file such as plugins/Claims/messages_ja.yml and set "ja".
 language: en
 
-# Dynamic command alias registration (managed alongside command-aliases.yml & aliases.yml).
+# ------------------------------------------------------------------------------
+# [2] Dynamic Command Aliases
+# ------------------------------------------------------------------------------
 command-aliases:
-  # When true, subcommands marked `enabled: true` in command-aliases.yml are
-  # registered directly as top-level commands (e.g., /claim, /trust, /abandon).
-  # Set to false to keep only /claims (and /cl) plus custom aliases in aliases.yml.
+  # When true, subcommands configured with `enabled: true` in command-aliases.yml
+  # are registered directly into Bukkit's CommandMap as top-level commands
+  # (e.g., /claim, /trust, /untrust, /abandon, /extendclaim).
+  # Set to false to expose only /claims (and /cl) plus custom aliases in aliases.yml.
   register-standalone-aliases: true
 
-# Feature module toggles.
-# Disabling a module prevents its listeners, tasks, and subcommands from loading.
+# ------------------------------------------------------------------------------
+# [3] Feature Modules (requires server restart to toggle)
+# ------------------------------------------------------------------------------
 modules:
   claim:
+    # Master switch for the land-claiming module (listeners, tasks, and subcommands).
     enabled: true
 
-# SQLite storage and HikariCP connection pool settings.
+# ------------------------------------------------------------------------------
+# [4] Storage (SQLite + HikariCP, requires server restart to change)
+# ------------------------------------------------------------------------------
 database:
-  # Database filename inside plugins/Claims/.
+  # SQLite database filename relative to plugins/Claims/.
   file: claims.db
-  # Maximum SQLite connection pool size (minimum 1; 2-4 is recommended with WAL mode).
+  # Maximum HikariCP connection pool size (minimum: 1; recommended: 2-4 with WAL mode).
+  # All SQLite writes are serialized safely to prevent SQLITE_BUSY across Folia regions.
   pool-size: 4
 
-# Core land claim economy, sizing, tools, and protection defaults.
+# ------------------------------------------------------------------------------
+# [5] Land Claim Economy, Sizing & Limits
+# ------------------------------------------------------------------------------
 claims:
-  # List of world names where claiming and claim protection are active.
-  # Leave empty ([ ]) to enable Claims in all worlds.
+  # Case-sensitive list of world names where claiming and claim protection are active.
+  # Leave empty ([ ]) to enable Claims across all loaded worlds.
+  # Example:
+  #   enabled-worlds:
+  #     - world
+  #     - world_nether
   enabled-worlds: [ ]
 
-  # Bukkit Material used to create, resize, and subdivide claims via right-click.
+  # Bukkit Material used to create, resize (click corner), and subdivide claims.
+  # Invalid material names log a warning and fall back to GOLDEN_SHOVEL.
   claim-tool: GOLDEN_SHOVEL
 
-  # Bukkit Material used to inspect claims and highlight nearby borders via right-click.
+  # Bukkit Material used to inspect standing claims or highlight the nearest claim (within 32 blocks).
+  # Invalid material names log a warning and fall back to STICK.
   inspect-tool: STICK
 
-  # Claim blocks granted to every new player on first record creation.
+  # Claim blocks granted to each player the first time their balance record is created (min: 0).
+  # Total block allowance formula: min(accrued_blocks, max-accrued-blocks) + bonus_blocks.
   initial-claim-blocks: 400
 
-  # Claim blocks accrued per hour of active online play (requires movement; AFK excluded).
-  # Set to 0 to disable automatic playtime accrual.
+  # Claim blocks earned per hour of active online play (min: 0; 0 disables accrual).
+  # Checked every 5 minutes (6000 ticks); awards max(1, rate / 12) blocks only if the player
+  # moved at least 3 blocks or changed worlds since the previous check (AFK excluded).
   accrual-blocks-per-hour: 120
 
-  # Maximum claim blocks a player can accumulate through playtime accrual.
-  # Admin-granted bonus blocks (/claims adjustblocks) are added on top of this cap.
+  # Maximum claim blocks a player can accumulate via playtime accrual (min: 100).
+  # Admin-granted bonus blocks (/claims adjustblocks) stack on top of this cap.
   max-accrued-blocks: 80000
 
-  # Minimum width/length (in blocks) for top-level player claims (unless admin-bypassing).
+  # Maximum number of top-level claims a single player may own.
+  #   -1 or 0 : Unlimited
+  #   >= 1    : Enforces cap on top-level claims (subclaims do not count toward this cap)
+  # Bypassed when a player has `claims.admin` and Admin Bypass enabled.
+  max-claims-per-player: -1
+
+  # Minimum X and Z side length (in blocks) for top-level player claims (min: 1).
+  # Ignored when Admin Bypass is enabled or creating an Admin Claim (/claims adminclaims).
   min-claim-width: 5
 
-  # Minimum total X*Z area (in blocks) for top-level player claims (unless admin-bypassing).
+  # Minimum 2D footprint (width * length, in blocks) for top-level player claims (min: 1).
   min-claim-area: 25
 
-  # Default half-width radius used by `/claims claim` when no radius argument is passed.
-  # Produces a (2 * radius + 1) x (2 * radius + 1) square centered on the player.
+  # Default half-width radius used by `/claims claim` when no radius argument is provided (min: 2).
+  # Creates a square of (2 * radius + 1) x (2 * radius + 1) blocks centered on the player.
+  # Example: radius 7 -> 15 x 15 = 225 blocks. (`/claims claim <radius>` clamps input to 2..128.)
   auto-claim-radius: 7
 
-  # Fraction of a claim's area refunded to available blocks upon `/claims abandon` (0.0 - 1.0).
-  # Values below 1.0 deduct the unrefunded penalty from the owner's accrued/bonus pool.
+  # Fraction of a claim's area refunded upon `/claims abandon` or `/claims abandonall` (0.0 - 1.0).
+  #   1.0 : Full refund (no penalty)
+  #   <1.0: Unrefunded blocks (area - refund) are deducted from accrued blocks first, then bonus blocks.
   abandon-refund-ratio: 1.0
 
-  # Duration (in seconds) that temporary client-side claim boundary blocks remain visible.
+  # ----------------------------------------------------------------------------
+  # [6] Visualization & Subclaim Ergonomics
+  # ----------------------------------------------------------------------------
+  # How long (in seconds) temporary client-side boundary marker blocks remain visible (min: 5).
+  # Markers use packet-level block changes (sendBlockChange) and END_ROD corner particles.
   visualization-duration-seconds: 30
 
-  # When true, saplings/trees growing across a claim border are pruned unless the placer
-  # has BUILD permission in the neighboring claim.
+  # Controls vertical sizing when creating subclaims in Subdivide mode (`/claims subdivide`):
+  #   true  : Clicking two corners at the exact same Y level (without sneaking) spans the full
+  #           parent claim height (2D plot). Clicking different Y levels OR sneaking creates a 3D box.
+  #   false : Always uses the exact minY..maxY range between the two clicked blocks.
+  subclaim-auto-full-height: true
+
+  # Render lightweight END_ROD preview particles along the pending selection box while holding
+  # the claim tool after selecting the first corner.
+  live-preview-particles: true
+
+  # ----------------------------------------------------------------------------
+  # [7] World Rules & Territory Guards
+  # ----------------------------------------------------------------------------
+  # When true, trees/saplings growing across a claim border are pruned unless the placer has
+  # BUILD trust in the neighboring claim (or both claims share an owner without isolation).
   limit-tree-growth: true
 
-  # When true, portals generated without a player cause cannot form blocks inside claims.
+  # When true, portals generated without a player cause cannot place portal blocks inside claims.
   prevent-non-player-portals: true
 
-  # Allow non-admin players to teleport to owned/trusted claims by right-clicking in /claims list.
-  # Operators / players with claims.teleport permission can always use claim teleportation.
+  # Allow regular players to teleport to claim centers via right-click in `/claims list`.
+  # Players with `claims.teleport` (or `claims.admin`) can always teleport regardless of this setting.
   allow-claim-teleport: false
 
-  # Optional automatic expiration of small claims owned by long-inactive players.
+  # ----------------------------------------------------------------------------
+  # [8] Inactive Claim Cleanup (Optional)
+  # ----------------------------------------------------------------------------
   unused-cleanup:
-    # Enable periodic inactive claim cleanup (runs every 30 minutes).
+    # Enable automatic expiration of small claims owned by inactive players (runs every 30 minutes).
+    # Admin claims (ownerless) are never expired. Removed counts are logged to the console.
     enabled: false
-    # Days of player inactivity before eligible claims expire.
+    # Days since the owner's last recorded activity before eligible claims expire (min: 1).
     inactive-days: 60
-    # Maximum claim area (X*Z) eligible for automatic cleanup; larger claims are preserved.
+    # Maximum 2D area (X * Z) eligible for automatic cleanup; larger builds are preserved (min: 1).
     max-area-to-expire: 2500
 
-  # Default per-claim protection flags applied to newly created top-level claims.
-  # Individual claim owners/managers can override these via `/claims settings`.
+  # ----------------------------------------------------------------------------
+  # [9] Default Per-Claim Protection Flags
+  # ----------------------------------------------------------------------------
+  # Applied as initial flags when a new top-level claim is created.
+  # Existing claims keep their stored database values; subclaims inherit from their parent
+  # unless isolated via `/claims restrict` or overridden in `/claims settings`.
   default-flags:
-    # Allow player-vs-player combat (melee, projectiles, harmful splash potions) inside claims.
+    # Allow player-vs-player combat (melee, projectiles, tamed wolves, harmful potions/clouds).
     pvp: false
-    # Allow TNT, creepers, beds, and respawn anchors to break blocks or harm passive entities.
+    # Allow TNT, creepers, beds, respawn anchors, and end crystals to damage blocks/passive entities.
     explosions: false
-    # Allow fire ignition/spread and block burning inside claims.
+    # Allow fire ignition, fire spread, and block burning inside claims.
     fire-spread: false
-    # Allow non-player mobs (endermen, withers, ravagers, etc.) to alter blocks inside claims.
+    # Allow non-player mobs (endermen, withers, ravagers, etc.) to alter blocks (FallingBlock sand/gravel still works).
     mob-griefing: false
-    # Grant ACCESS trust (doors, buttons, levers, pressure plates) to all players by default.
+    # Grant ACCESS trust (doors, trapdoors, gates, buttons, levers, beds, plates) to everyone by default.
     public-access: false
-    # Allow pistons outside the claim to push/pull blocks across this claim's border.
+    # Allow pistons outside the claim (or outside an isolated subclaim) to push/pull across the border.
     piston-cross-border: false
-    # Show claim entry greeting messages when a player enters the claim.
+    # Display the claim's custom entry greeting when a player crosses into the claim.
     entry-notify: true
+    # Allow hostile mobs (Enemy interface) to spawn naturally / via spawners or raids inside the claim.
+    # Custom/plugin/spawn-egg spawns remain allowed even when false.
+    hostile-spawns: true
 
-# Player HUD settings (ActionBar and BossBar).
+# ------------------------------------------------------------------------------
+# [10] Player HUD (ActionBar & BossBar)
+# ------------------------------------------------------------------------------
 ui:
   actionbar:
-    # Enable persistent territory / claim-tool ActionBar HUD and denial notifications.
+    # Enable the persistent ActionBar HUD (tool status / current territory) and denial alerts.
     enabled: true
-    # Refresh interval in server ticks (20 ticks = 1 second; minimum 2).
+    # Refresh cadence in server ticks (20 ticks = 1 second; min: 2).
+    # Also drives territory enter/exit checks, BossBar banner sync, and live preview particles.
     refresh-ticks: 10
-    # Minimum cooldown (in milliseconds) between repeated denial ActionBar alerts per player.
+    # Minimum cooldown (in milliseconds) between repeated denial alerts per player (min: 200).
     denial-cooldown-ms: 1500
   bossbar:
-    # Master toggle for all BossBar indicators (claim tool mode & territory banners).
+    # Master switch for all BossBar indicators (claim tool mode banners & territory banners).
     enabled: true
-    # Show a BossBar instruction banner while creating, resizing, or subdividing with the claim tool.
+    # Show an instructional BossBar while creating, resizing, or subdividing with the claim tool.
     show-mode-banner: true
-    # Show a persistent BossBar territory banner by default (players can still toggle per-session in GUI).
+    # Show a persistent territory BossBar banner by default (players can still toggle per-session in `/claims`).
     show-territory-banner: false

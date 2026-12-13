@@ -1,14 +1,17 @@
 package claims.modules.claim
 
+import claims.api.*
 import claims.core.config.ClaimsConfig
 import claims.core.scheduler.PluginScheduler
 import claims.core.scheduler.TaskHandle
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.block.BlockFace
+import org.bukkit.event.Event
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.logging.Logger
 
 /** Outcome of a claim creation, subclaim creation, or resize operation. */
 sealed interface ClaimResult {
@@ -16,7 +19,14 @@ sealed interface ClaimResult {
     data class Failure(val reason: Reason, val needed: Int = 0, val available: Int = 0) : ClaimResult
 
     enum class Reason {
-        TOO_SMALL, OVERLAPS_EXISTING, INSUFFICIENT_BLOCKS, OUTSIDE_PARENT, NOT_OWNER, WORLD_DISABLED
+        TOO_SMALL,
+        OVERLAPS_EXISTING,
+        INSUFFICIENT_BLOCKS,
+        OUTSIDE_PARENT,
+        NOT_OWNER,
+        WORLD_DISABLED,
+        MAX_CLAIMS_REACHED,
+        CANCELLED_BY_EVENT,
     }
 }
 
@@ -29,7 +39,9 @@ sealed interface ClaimResult {
 class ClaimManager(
     private val scheduler: PluginScheduler?,
     private val repository: ClaimRepository,
-    private val configProvider: () -> ClaimsConfig
+    private val logger: Logger? = null,
+    private val eventDispatcher: ((Event) -> Unit)? = null,
+    private val configProvider: () -> ClaimsConfig,
 ) {
     private data class ChunkKey(val worldName: String, val chunkX: Int, val chunkZ: Int)
 
@@ -39,10 +51,22 @@ class ClaimManager(
     private val dirtyPlayers = ConcurrentHashMap.newKeySet<UUID>()
     private val lastAfkPositions = ConcurrentHashMap<UUID, Location>()
     private val indexLock = Any()
+    private val playerDataLock = Any()
     private val flushLock = Any()
     private var accrualTask: TaskHandle? = null
     private var flushTask: TaskHandle? = null
     private var cleanupTask: TaskHandle? = null
+
+    private fun <T : Event> dispatchEvent(event: T): T {
+        val custom = eventDispatcher
+        if (custom != null) {
+            custom(event)
+            return event
+        }
+        val srv = runCatching { Bukkit.getServer() }.getOrNull() ?: return event
+        runCatching { srv.pluginManager.callEvent(event) }
+        return event
+    }
 
     /** Loads all claims, subclaims, trusts, flags, and player balances from SQLite into memory. */
     fun loadAll() {
@@ -81,9 +105,11 @@ class ClaimManager(
                     val moved = prev == null || prev.world?.name != loc.world?.name || prev.distanceSquared(loc) >= 9.0
                     if (moved) {
                         val data = getOrCreatePlayerData(player.uniqueId)
-                        data.lastActiveAt = System.currentTimeMillis()
-                        if (data.accruedBlocks < cfg.maxAccruedBlocks) {
-                            data.accruedBlocks = (data.accruedBlocks + increment).coerceAtMost(cfg.maxAccruedBlocks)
+                        synchronized(data) {
+                            data.lastActiveAt = System.currentTimeMillis()
+                            if (data.accruedBlocks < cfg.maxAccruedBlocks) {
+                                data.accruedBlocks = (data.accruedBlocks + increment).coerceAtMost(cfg.maxAccruedBlocks)
+                            }
                         }
                         dirtyPlayers.add(player.uniqueId)
                     }
@@ -123,7 +149,9 @@ class ClaimManager(
     /** Marks [uuid] as recently active so inactive-claim cleanup will not expire their claims. */
     fun touchPlayerActivity(uuid: UUID) {
         val data = getOrCreatePlayerData(uuid)
-        data.lastActiveAt = System.currentTimeMillis()
+        synchronized(data) {
+            data.lastActiveAt = System.currentTimeMillis()
+        }
         dirtyPlayers.add(uuid)
     }
 
@@ -135,7 +163,11 @@ class ClaimManager(
             while (iter.hasNext()) {
                 val uuid = iter.next()
                 iter.remove()
-                playerDataMap[uuid]?.let { snapshot.add(it) }
+                playerDataMap[uuid]?.let { data ->
+                    synchronized(data) {
+                        snapshot.add(data.copy())
+                    }
+                }
             }
             if (snapshot.isNotEmpty()) {
                 repository.savePlayerDataBatch(snapshot)
@@ -143,10 +175,22 @@ class ClaimManager(
         }
     }
 
-    fun getOrCreatePlayerData(uuid: UUID): PlayerClaimData = playerDataMap.computeIfAbsent(uuid) {
-        val created = PlayerClaimData(uuid, configProvider().initialClaimBlocks, 0)
-        repository.savePlayerData(created)
-        created
+    fun getOrCreatePlayerData(uuid: UUID): PlayerClaimData {
+        playerDataMap[uuid]?.let { return it }
+        val (data, createdNew) = synchronized(playerDataLock) {
+            val existing = playerDataMap[uuid]
+            if (existing != null) {
+                existing to false
+            } else {
+                val created = PlayerClaimData(uuid, configProvider().initialClaimBlocks, 0)
+                playerDataMap[uuid] = created
+                created to true
+            }
+        }
+        if (createdNew) {
+            repository.savePlayerData(data)
+        }
+        return data
     }
 
     /** Returns total 2D block area consumed across all top-level claims owned by [uuid]. */
@@ -159,21 +203,26 @@ class ClaimManager(
 
     fun getAvailableClaimBlocks(uuid: UUID): Int {
         val cfg = configProvider()
-        val total = getOrCreatePlayerData(uuid).totalBlocks(cfg.maxAccruedBlocks)
+        val data = getOrCreatePlayerData(uuid)
+        val total = synchronized(data) { data.totalBlocks(cfg.maxAccruedBlocks) }
         return (total - getUsedClaimBlocks(uuid)).coerceAtLeast(0)
     }
 
     fun addBonusBlocks(uuid: UUID, amount: Int) {
         val data = getOrCreatePlayerData(uuid)
-        data.bonusBlocks = (data.bonusBlocks + amount).coerceAtLeast(0)
-        repository.savePlayerData(data)
+        synchronized(data) {
+            data.bonusBlocks = (data.bonusBlocks + amount).coerceAtLeast(0)
+            repository.savePlayerData(data.copy())
+        }
     }
 
     fun setAccruedBlocks(uuid: UUID, amount: Int) {
         val cfg = configProvider()
         val data = getOrCreatePlayerData(uuid)
-        data.accruedBlocks = amount.coerceIn(0, cfg.maxAccruedBlocks)
-        repository.savePlayerData(data)
+        synchronized(data) {
+            data.accruedBlocks = amount.coerceIn(0, cfg.maxAccruedBlocks)
+            repository.savePlayerData(data.copy())
+        }
     }
 
     /**
@@ -197,7 +246,9 @@ class ClaimManager(
         return resizeClaim(claim, newBounds, isAdminBypass)
     }
 
-    fun transferClaim(claim: Claim, newOwnerId: UUID?) {
+    fun transferClaim(claim: Claim, newOwnerId: UUID?): Boolean {
+        val event = dispatchEvent(ClaimTransferEvent(claim, claim.ownerId, newOwnerId))
+        if (event.isCancelled) return false
         claim.ownerId = newOwnerId
         if (newOwnerId != null) {
             removeTrust(claim, newOwnerId.toString())
@@ -210,15 +261,22 @@ class ClaimManager(
             repository.updateClaimMetadata(child)
         }
         repository.updateClaimMetadata(claim)
+        return true
     }
 
     fun deleteAllPlayerClaims(ownerId: UUID): Pair<Int, Int> {
         val owned = getPlayerClaims(ownerId)
+        var removedCount = 0
         var totalRefund = 0
         for (c in owned) {
-            totalRefund += deleteClaim(c)
+            val before = claimsById.containsKey(c.id)
+            val refunded = deleteClaim(c)
+            if (before && !claimsById.containsKey(c.id)) {
+                removedCount++
+                totalRefund += refunded
+            }
         }
-        return owned.size to totalRefund
+        return removedCount to totalRefund
     }
 
     fun cleanupUnusedClaims(nowMs: Long = System.currentTimeMillis()): Int {
@@ -229,10 +287,17 @@ class ClaimManager(
             val owner = claim.ownerId ?: continue
             if (claim.bounds.area > cfg.unusedCleanupMaxArea) continue
             val data = playerDataMap[owner] ?: continue
-            if (data.lastActiveAt < cutoffMs) {
+            val lastActive = synchronized(data) { data.lastActiveAt }
+            if (lastActive < cutoffMs) {
+                val existed = claimsById.containsKey(claim.id)
                 deleteClaim(claim)
-                removed++
+                if (existed && !claimsById.containsKey(claim.id)) {
+                    removed++
+                }
             }
+        }
+        if (removed > 0) {
+            logger?.info("Unused claim cleanup removed $removed inactive claim(s) (cutoff: ${cfg.unusedCleanupInactiveDays} days).")
         }
         return removed
     }
@@ -300,7 +365,21 @@ class ClaimManager(
                 return ClaimResult.Failure(ClaimResult.Reason.TOO_SMALL)
             }
         }
+        val preEvent = dispatchEvent(ClaimCreateEvent(ownerId, bounds, parent = null))
+        if (preEvent.isCancelled) {
+            return ClaimResult.Failure(ClaimResult.Reason.CANCELLED_BY_EVENT)
+        }
         val claim = synchronized(indexLock) {
+            if (ownerId != null && !isAdminBypass && cfg.maxClaimsPerPlayer > 0) {
+                val currentCount = claimsById.values.count { !it.isSubclaim && it.ownerId == ownerId }
+                if (currentCount >= cfg.maxClaimsPerPlayer) {
+                    return ClaimResult.Failure(
+                        ClaimResult.Reason.MAX_CLAIMS_REACHED,
+                        needed = currentCount,
+                        available = cfg.maxClaimsPerPlayer
+                    )
+                }
+            }
             if (getClaimsOverlapping(bounds).isNotEmpty()) {
                 return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
             }
@@ -324,6 +403,7 @@ class ClaimManager(
             indexClaim(inserted)
             inserted
         }
+        dispatchEvent(ClaimCreatedEvent(claim))
         return ClaimResult.Success(claim)
     }
 
@@ -333,22 +413,35 @@ class ClaimManager(
         if (!parent.bounds.contains2D(bounds)) {
             return ClaimResult.Failure(ClaimResult.Reason.OUTSIDE_PARENT)
         }
-        if (parent.children.any { it.bounds.overlaps2D(bounds) }) {
-            return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
+        val preEvent = dispatchEvent(ClaimCreateEvent(parent.ownerId, bounds, parent = parent))
+        if (preEvent.isCancelled) {
+            return ClaimResult.Failure(ClaimResult.Reason.CANCELLED_BY_EVENT)
         }
+        val sub = synchronized(indexLock) {
+            val liveParent = claimsById[parent.id]
+                ?: return ClaimResult.Failure(ClaimResult.Reason.NOT_OWNER)
+            if (!liveParent.bounds.contains2D(bounds)) {
+                return ClaimResult.Failure(ClaimResult.Reason.OUTSIDE_PARENT)
+            }
+            if (liveParent.children.any { it.bounds.overlaps2D(bounds) }) {
+                return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
+            }
 
-        val sub = repository.insertClaim(
-            parentId = parent.id,
-            ownerId = parent.ownerId,
-            bounds = bounds,
-            inheritNothing = inheritNothing,
-            name = name ?: "${parent.name} Subclaim",
-            greeting = null,
-            defaultFlags = emptyMap()
-        )
-        sub.parent = parent
-        parent.children.add(sub)
-        claimsById[sub.id] = sub
+            val inserted = repository.insertClaim(
+                parentId = liveParent.id,
+                ownerId = liveParent.ownerId,
+                bounds = bounds,
+                inheritNothing = inheritNothing,
+                name = name ?: "${liveParent.name} Subclaim",
+                greeting = null,
+                defaultFlags = emptyMap()
+            )
+            inserted.parent = liveParent
+            liveParent.children.add(inserted)
+            claimsById[inserted.id] = inserted
+            inserted
+        }
+        dispatchEvent(ClaimCreatedEvent(sub))
         return ClaimResult.Success(sub)
     }
 
@@ -362,20 +455,35 @@ class ClaimManager(
             return ClaimResult.Failure(ClaimResult.Reason.WORLD_DISABLED)
         }
         if (claim.isSubclaim) {
-            val parent = claim.parent ?: return ClaimResult.Failure(ClaimResult.Reason.OUTSIDE_PARENT)
-            if (!parent.bounds.contains2D(newBounds)) {
-                return ClaimResult.Failure(ClaimResult.Reason.OUTSIDE_PARENT)
+            val oldBounds = claim.bounds
+            val resizeEvent = dispatchEvent(ClaimResizeEvent(claim, oldBounds, newBounds))
+            if (resizeEvent.isCancelled) {
+                return ClaimResult.Failure(ClaimResult.Reason.CANCELLED_BY_EVENT)
             }
-            if (parent.children.any { it.id != claim.id && it.bounds.overlaps2D(newBounds) }) {
-                return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
+            synchronized(indexLock) {
+                if (claimsById[claim.id] == null) {
+                    return ClaimResult.Failure(ClaimResult.Reason.NOT_OWNER)
+                }
+                val parent = claim.parent ?: return ClaimResult.Failure(ClaimResult.Reason.OUTSIDE_PARENT)
+                if (!parent.bounds.contains2D(newBounds)) {
+                    return ClaimResult.Failure(ClaimResult.Reason.OUTSIDE_PARENT)
+                }
+                if (parent.children.any { it.id != claim.id && it.bounds.overlaps2D(newBounds) }) {
+                    return ClaimResult.Failure(ClaimResult.Reason.OVERLAPS_EXISTING)
+                }
+                claim.bounds = newBounds
             }
-            claim.bounds = newBounds
             repository.updateClaimBounds(claim)
             return ClaimResult.Success(claim)
         }
 
         if (!isAdminBypass && (newBounds.width < cfg.minClaimWidth || newBounds.length < cfg.minClaimWidth || newBounds.area < cfg.minClaimArea)) {
             return ClaimResult.Failure(ClaimResult.Reason.TOO_SMALL)
+        }
+        val oldBoundsSnapshot = claim.bounds
+        val resizeEvent = dispatchEvent(ClaimResizeEvent(claim, oldBoundsSnapshot, newBounds))
+        if (resizeEvent.isCancelled) {
+            return ClaimResult.Failure(ClaimResult.Reason.CANCELLED_BY_EVENT)
         }
         synchronized(indexLock) {
             if (claimsById[claim.id] == null) {
@@ -414,6 +522,10 @@ class ClaimManager(
      * deducted from the owner's accrued/bonus pool so available claim blocks reflect the ratio.
      */
     fun deleteClaim(claim: Claim): Int {
+        if (claimsById[claim.id] == null) return 0
+        val deleteEvent = dispatchEvent(ClaimDeleteEvent(claim))
+        if (deleteEvent.isCancelled) return 0
+
         val cfg = configProvider()
         val area: Int
         val refund: Int
@@ -439,36 +551,67 @@ class ClaimManager(
         val penalty = area - refund
         if (owner != null && !claim.isSubclaim && penalty > 0) {
             val data = getOrCreatePlayerData(owner)
-            val fromAccrued = minOf(data.accruedBlocks, penalty)
-            data.accruedBlocks -= fromAccrued
-            val remainingPenalty = penalty - fromAccrued
-            if (remainingPenalty > 0) {
-                data.bonusBlocks = (data.bonusBlocks - remainingPenalty).coerceAtLeast(0)
+            synchronized(data) {
+                val fromAccrued = minOf(data.accruedBlocks, penalty)
+                data.accruedBlocks -= fromAccrued
+                val remainingPenalty = penalty - fromAccrued
+                if (remainingPenalty > 0) {
+                    data.bonusBlocks = (data.bonusBlocks - remainingPenalty).coerceAtLeast(0)
+                }
+                repository.savePlayerData(data.copy())
             }
-            repository.savePlayerData(data)
         }
         return refund
     }
 
-    fun setTrust(claim: Claim, targetKey: String, permission: ClaimPermission) {
+    fun setTrust(claim: Claim, targetKey: String, permission: ClaimPermission): Boolean {
+        val old = claim.trusts[targetKey]
+        val event = dispatchEvent(ClaimTrustChangeEvent(claim, targetKey, old, permission))
+        if (event.isCancelled) return false
         claim.trusts[targetKey] = permission
         repository.upsertTrust(claim.id, targetKey, permission)
+        return true
     }
 
-    fun removeTrust(claim: Claim, targetKey: String) {
+    fun removeTrust(claim: Claim, targetKey: String): Boolean {
+        val old = claim.trusts[targetKey]
+        val event = dispatchEvent(ClaimTrustChangeEvent(claim, targetKey, old, null))
+        if (event.isCancelled) return false
         claim.trusts.remove(targetKey)
         repository.removeTrust(claim.id, targetKey)
+        return true
     }
 
     /** Revokes all direct and public trust entries on [claim]. */
     fun removeAllTrusts(claim: Claim) {
-        claim.trusts.clear()
-        repository.deleteAllTrusts(claim.id)
+        val entries = claim.trusts.entries.toList()
+        var anyCancelled = false
+        val toRemove = ArrayList<String>(entries.size)
+        for ((k, oldPerm) in entries) {
+            val ev = dispatchEvent(ClaimTrustChangeEvent(claim, k, oldPerm, null))
+            if (ev.isCancelled) {
+                anyCancelled = true
+            } else {
+                toRemove.add(k)
+            }
+        }
+        if (!anyCancelled) {
+            claim.trusts.clear()
+            repository.deleteAllTrusts(claim.id)
+        } else {
+            for (k in toRemove) {
+                claim.trusts.remove(k)
+                repository.removeTrust(claim.id, k)
+            }
+        }
     }
 
-    fun setFlag(claim: Claim, flag: ClaimFlag, value: Boolean) {
+    fun setFlag(claim: Claim, flag: ClaimFlag, value: Boolean): Boolean {
+        val event = dispatchEvent(ClaimFlagChangeEvent(claim, flag, value))
+        if (event.isCancelled) return false
         claim.flags[flag] = value
         repository.upsertFlag(claim.id, flag, value)
+        return true
     }
 
     fun updateMetadata(claim: Claim, name: String, greeting: String?, inheritNothing: Boolean = claim.inheritNothing) {

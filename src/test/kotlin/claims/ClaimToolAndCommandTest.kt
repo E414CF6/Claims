@@ -180,6 +180,81 @@ class ClaimToolAndCommandTest {
     }
 
     @Test
+    fun `subclaim auto-full-height 2D vs 3D sneaking, switchMode reset, and stale resize corner guard`() {
+        val db = DatabaseManager(File(tempDir.toFile(), "subclaim_tool_test.db"), poolSize = 2, poolName = "Claims-SubTool")
+        try {
+            val cfg = ClaimSystemTest.defaultTestConfig()
+            val repo = ClaimRepository(db)
+            val manager = ClaimManager(null, repo) { cfg }.apply { loadAll() }
+
+            val fakePlugin = sun.misc.Unsafe::class.java
+                .getDeclaredField("theUnsafe")
+                .apply { isAccessible = true }
+                .get(null)
+                .let { (it as sun.misc.Unsafe).allocateInstance(Claims::class.java) as Claims }
+
+            val scheduler = PluginScheduler(null)
+            val messages = MessageService(fakePlugin)
+            val bossBar = BossBarService(scheduler) { false }
+            val actionBar = ActionBarService(scheduler, { cfg.actionBarSettings() }, messages)
+            val visualizer = BoundaryVisualizer(scheduler) { cfg }
+            val sessions = ClaimSessionStore()
+            val toolService = ClaimToolService({ cfg }, messages, manager, visualizer, actionBar, bossBar, sessions)
+
+            val world = proxyWorld("world")
+            val ownerId = UUID.randomUUID()
+            var sneaking = false
+            val owner = proxyPlayer(ownerId, "Owner", world) { sneaking }
+
+            val parent = assertInstanceOf(
+                ClaimResult.Success::class.java,
+                manager.createClaim(ownerId, BoundingBox.ofCorners("world", 0, -64, 0, 30, 319, 30), isAdminBypass = true)
+            ).claim
+
+            // 1. Same Y click without sneaking -> 2D full parent height (-64..319)
+            toolService.switchMode(owner, ShovelMode.SUBDIVIDE)
+            toolService.handleShovelRightClick(owner, Location(world, 2.0, 64.0, 2.0))
+            toolService.handleShovelRightClick(owner, Location(world, 8.0, 64.0, 8.0))
+            val sub2d = manager.getClaimAt(Location(world, 5.0, 120.0, 5.0))
+            assertNotNull(sub2d)
+            assertTrue(sub2d!!.isSubclaim)
+            assertEquals(-64, sub2d.bounds.minY)
+            assertEquals(319, sub2d.bounds.maxY)
+
+            // 2. Same Y click WHILE sneaking -> 3D Y-bounded (64..64)
+            sneaking = true
+            toolService.handleShovelRightClick(owner, Location(world, 12.0, 64.0, 12.0))
+            toolService.handleShovelRightClick(owner, Location(world, 18.0, 64.0, 18.0))
+            val sub3dAt64 = manager.getClaimAt(Location(world, 15.0, 64.0, 15.0))
+            val sub3dAt100 = manager.getClaimAt(Location(world, 15.0, 100.0, 15.0))
+            assertNotNull(sub3dAt64)
+            assertTrue(sub3dAt64!!.isSubclaim)
+            assertEquals(64, sub3dAt64.bounds.minY)
+            assertEquals(64, sub3dAt64.bounds.maxY)
+            assertEquals(parent.id, sub3dAt100!!.id, "Above 3D subclaim Y range should fall back to parent")
+
+            // 3. switchMode clears pending corner1
+            sneaking = false
+            toolService.switchMode(owner, ShovelMode.BASIC)
+            toolService.handleShovelRightClick(owner, Location(world, 100.0, 64.0, 100.0))
+            assertNotNull(sessions.state(ownerId).pendingCorner1)
+            toolService.switchMode(owner, ShovelMode.SUBDIVIDE)
+            assertNull(sessions.state(ownerId).pendingCorner1)
+
+            // 4. Stale resize corner guard when bounds changed externally
+            toolService.switchMode(owner, ShovelMode.BASIC)
+            toolService.handleShovelRightClick(owner, Location(world, 30.0, 64.0, 30.0))
+            assertEquals(parent.id, sessions.state(ownerId).resizingClaim?.id)
+            manager.extendClaimInDirection(parent, org.bukkit.block.BlockFace.EAST, 5, isAdminBypass = true)
+            // Corner (30, 30) is no longer a corner (maxX is now 35); finishResize must reject cleanly
+            toolService.handleShovelRightClick(owner, Location(world, 40.0, 64.0, 30.0))
+            assertEquals(35, parent.bounds.maxX)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `CommandRegistry supports nonStandaloneAliases and ClaimsConfig defaults allowClaimTeleport to false`() {
         val registry = CommandRegistry()
         registry.registerSubcommand(
@@ -214,7 +289,12 @@ class ClaimToolAndCommandTest {
             }
         } as World
 
-    private fun proxyPlayer(uuid: UUID, name: String, world: World): Player {
+    private fun proxyPlayer(
+        uuid: UUID,
+        name: String,
+        world: World,
+        sneakingProvider: () -> Boolean = { false },
+    ): Player {
         val loc = Location(world, 0.0, 64.0, 0.0)
         return Proxy.newProxyInstance(
             Player::class.java.classLoader,
@@ -225,6 +305,7 @@ class ClaimToolAndCommandTest {
                 "getName" -> name
                 "getWorld" -> world
                 "getLocation" -> loc
+                "isSneaking" -> sneakingProvider()
                 "hasPermission" -> false
                 "isOnline" -> true
                 "hashCode" -> uuid.hashCode()

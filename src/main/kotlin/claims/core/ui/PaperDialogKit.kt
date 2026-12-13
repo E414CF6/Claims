@@ -34,7 +34,7 @@ class PaperDialogKit(private val messages: MessageService) {
             }, oneShotOptions()))
             .build()
 
-        val noBtn = ActionButton.builder(messages.renderRaw("<gray>Cancel</gray>")).width(120).build()
+        val noBtn = ActionButton.builder(messages.render("ui-cancel-plain")).width(120).build()
 
         val dialog = Dialog.create { factory ->
             factory.empty()

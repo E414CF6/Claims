@@ -26,7 +26,7 @@ class ClaimToolService(
         private const val MODE_BAR_KEY = "claim_mode"
     }
 
-    /** Inspects the claim at [target] or highlights the nearest claim within 24 blocks. */
+    /** Inspects the claim at [target] or highlights the nearest claim within 32 blocks. */
     fun handleInspectStick(player: Player, target: Location) {
         val cfg = configProvider()
         val worldName = target.world?.name ?: return
@@ -40,20 +40,24 @@ class ClaimToolService(
             val nearby = claimManager.getClaimsOverlapping(
                 BoundingBox.ofCorners(
                     worldName,
-                    target.blockX - 24,
+                    target.blockX - 32,
                     target.blockY,
-                    target.blockZ - 24,
-                    target.blockX + 24,
+                    target.blockZ - 32,
+                    target.blockX + 32,
                     target.blockY,
-                    target.blockZ + 24
+                    target.blockZ + 32
                 )
             )
-            if (nearby.isNotEmpty()) {
-                visualizer.showClaim(player, nearby.first(), Material.DIAMOND_BLOCK)
+            val nearest = nearby.minByOrNull { distanceSquaredToBounds(target.blockX, target.blockZ, it.bounds) }
+            if (nearest != null) {
+                val dist = kotlin.math.sqrt(
+                    distanceSquaredToBounds(target.blockX, target.blockZ, nearest.bounds).toDouble()
+                ).toInt()
+                visualizer.showClaim(player, nearest, Material.DIAMOND_BLOCK)
                 messages.send(
                     player,
                     "claim-nearby-highlighted",
-                    mapOf("name" to nearby.first().name, "owner" to nearby.first().ownerName())
+                    mapOf("name" to nearest.name, "owner" to nearest.ownerName(), "dist" to dist)
                 )
             } else {
                 messages.send(player, "claim-none-nearby")
@@ -63,7 +67,7 @@ class ClaimToolService(
 
         visualizer.showClaim(player, claim)
         val perm = claim.effectivePermission(player.uniqueId)
-        val permLabel = perm?.displayName ?: "None"
+        val permLabel = perm?.let { messages.raw(it.labelKey) } ?: messages.raw("perm-none")
         messages.send(
             player,
             "claim-inspect",
@@ -76,6 +80,13 @@ class ClaimToolService(
                 "trust" to permLabel,
             )
         )
+    }
+
+    /** Switches [player]'s active [ShovelMode] and clears any stale pending selection. */
+    fun switchMode(player: Player, nextMode: ShovelMode) {
+        cancelSelection(player)
+        sessions.state(player.uniqueId).shovelMode = nextMode
+        actionBar.tickPlayer(player)
     }
 
     /** Processes right-click corner selection for creating, resizing, or subdividing claims. */
@@ -249,19 +260,30 @@ class ClaimToolService(
     }
 
     private fun finishSubclaim(player: Player, parent: Claim, c1: Location, c2: Location) {
+        val cfg = configProvider()
+        val isFullHeight = cfg.subclaimAutoFullHeight && c1.blockY == c2.blockY && !player.isSneaking
+        val minY = if (isFullHeight) parent.bounds.minY else minOf(c1.blockY, c2.blockY)
+        val maxY = if (isFullHeight) parent.bounds.maxY else maxOf(c1.blockY, c2.blockY)
         val bounds = BoundingBox.ofCorners(
             parent.bounds.worldName,
             c1.blockX,
-            minOf(c1.blockY, c2.blockY),
+            minY,
             c1.blockZ,
             c2.blockX,
-            maxOf(c1.blockY, c2.blockY),
+            maxY,
             c2.blockZ
         )
         when (val result = claimManager.createSubclaim(parent, bounds)) {
             is ClaimResult.Success -> {
                 visualizer.showClaim(player, result.claim, Material.IRON_BLOCK)
-                messages.send(player, "subclaim-created")
+                val modeText = if (isFullHeight) {
+                    messages.raw("subclaim-mode-2d")
+                } else {
+                    messages.raw("subclaim-mode-3d")
+                        .replace("{min_y}", minY.toString())
+                        .replace("{max_y}", maxY.toString())
+                }
+                messages.send(player, "subclaim-created", mapOf("mode" to modeText))
             }
 
             is ClaimResult.Failure -> reportFailure(player, result)
@@ -272,6 +294,10 @@ class ClaimToolService(
         player: Player, claim: Claim, oldCorner: Location, newCorner: Location, adminBypass: Boolean
     ) {
         val b = claim.bounds
+        if (!isCorner(b, oldCorner)) {
+            messages.send(player, "claim-resize-corner-stale")
+            return
+        }
         val (newMinX, newMaxX) = if (b.minX == b.maxX && oldCorner.blockX == b.minX) {
             minOf(b.minX, newCorner.blockX) to maxOf(b.maxX, newCorner.blockX)
         } else {
@@ -326,7 +352,26 @@ class ClaimToolService(
             ClaimResult.Reason.OUTSIDE_PARENT -> messages.send(player, "outside-parent")
             ClaimResult.Reason.NOT_OWNER -> messages.send(player, "deny-manage", mapOf("owner" to "-"))
             ClaimResult.Reason.WORLD_DISABLED -> messages.send(player, "world-disabled")
+            ClaimResult.Reason.MAX_CLAIMS_REACHED -> messages.send(
+                player, "claim-max-reached", mapOf("current" to failure.needed, "max" to failure.available)
+            )
+
+            ClaimResult.Reason.CANCELLED_BY_EVENT -> messages.send(player, "claim-cancelled-by-plugin")
         }
+    }
+
+    private fun distanceSquaredToBounds(x: Int, z: Int, b: BoundingBox): Long {
+        val dx = when {
+            x < b.minX -> (b.minX - x).toLong()
+            x > b.maxX -> (x - b.maxX).toLong()
+            else -> 0L
+        }
+        val dz = when {
+            z < b.minZ -> (b.minZ - z).toLong()
+            z > b.maxZ -> (z - b.maxZ).toLong()
+            else -> 0L
+        }
+        return dx * dx + dz * dz
     }
 
     private fun isCorner(bounds: BoundingBox, loc: Location): Boolean {

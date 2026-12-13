@@ -1,5 +1,7 @@
 package claims
 
+import claims.api.ClaimsAPI
+import claims.api.ClaimsApiImpl
 import claims.core.ClaimsContext
 import claims.core.command.RootCommandExecutor
 import claims.core.compat.PlatformCompat
@@ -31,6 +33,12 @@ class Claims : JavaPlugin() {
         Bukkit.getServicesManager().register(ClaimsContext::class.java, ctx, this, ServicePriority.Normal)
 
         val claimModule = ClaimModule(ctx)
+        Bukkit.getServicesManager().register(
+            ClaimsAPI::class.java,
+            ClaimsApiImpl(claimModule.claimManager),
+            this,
+            ServicePriority.Normal
+        )
 
         val pm = server.pluginManager
         pm.registerEvents(MenuListener(), this)
@@ -52,9 +60,17 @@ class Claims : JavaPlugin() {
                 val subclaimCount = topClaims.sumOf { it.children.size }
                 val uiMode = if (PlatformCompat.supportsDialogs) "Paper Dialogs" else "Legacy GUI"
                 val schedMode = if (ctx.scheduler.isFolia) "Folia" else "Paper"
-                ctx.messages.sendRaw(
+                ctx.messages.send(
                     sender,
-                    "<aqua>Claims Status</aqua> <gray>|</gray> Claims: <white>${topClaims.size}</white> " + "<gray>(Subclaims: <white>$subclaimCount</white>) |</gray> " + "Modules: <white>${ctx.modules.activeModules().size}</white> <gray>|</gray> " + "Aliases: <white>${ctx.commandAliases.getAllAliases().size}</white> <gray>|</gray> " + "Runtime: <white>$schedMode / $uiMode</white>"
+                    "status-summary",
+                    mapOf(
+                        "claims" to topClaims.size,
+                        "subclaims" to subclaimCount,
+                        "modules" to ctx.modules.activeModules().size,
+                        "aliases" to ctx.commandAliases.getAllAliases().size,
+                        "scheduler" to schedMode,
+                        "ui" to uiMode,
+                    )
                 )
             },
         )

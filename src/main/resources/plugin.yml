@@ -17,7 +17,7 @@ authors: [ Claims ]
 commands:
   claims:
     description: Open the Claims dashboard GUI or execute subcommands
-    usage: /claims [help|claim|info|list|settings|rename|greeting|trust|untrust|extend|transfer|restrict|abandon|abandonall|subdivide|trapped|cancel|menu|admin|adminclaims|adjustblocks|status|reload|alias|aliases]
+    usage: /claims [help|claim|info|list|blocks|settings|rename|greeting|trust|untrust|extend|transfer|restrict|abandon|abandonall|subdivide|trapped|cancel|menu|admin|adminclaims|adjustblocks|status|reload|alias|aliases]
     aliases: [ cl ]
     permission: claims.use
 

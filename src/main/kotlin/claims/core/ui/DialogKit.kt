@@ -50,7 +50,7 @@ class DialogKit(private val messages: MessageService) {
             11,
             MenuItems.item(
                 Material.LIME_CONCRETE,
-                "<green><bold>✔ Confirm</bold></green>",
+                messages.raw("ui-confirm-button"),
                 bodyMiniMessage.split('\n').map { "<gray>$it</gray>" },
                 messages,
             ),
@@ -62,7 +62,7 @@ class DialogKit(private val messages: MessageService) {
             13,
             MenuItems.item(
                 Material.PAPER,
-                "<yellow>Confirmation Required</yellow>",
+                messages.raw("ui-confirmation-required"),
                 bodyMiniMessage.split('\n'),
                 messages,
             ),
@@ -71,8 +71,8 @@ class DialogKit(private val messages: MessageService) {
             15,
             MenuItems.item(
                 Material.RED_CONCRETE,
-                "<red><bold>✖ Cancel</bold></red>",
-                listOf("<gray>Close without making changes.</gray>"),
+                messages.raw("ui-cancel-button"),
+                messages.rawList("ui-confirmation-cancel-lore"),
                 messages,
             ),
         ) { click ->

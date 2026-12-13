@@ -9,14 +9,43 @@
 prefix: "<gradient:#38bdf8:#818cf8><bold>Claims</bold></gradient> <dark_gray>»</dark_gray> "
 wilderness: "<#4ade80>🌿 야생 (Wilderness)</#4ade80>"
 claim-hud: "<#38bdf8>🛡 {owner}</#38bdf8> <gray>({name})</gray> {badge}"
-claim-hud-admin: "<#f59e0b>⚜ 관리자 구역</#f59e0b> <gray>({name})</gray>"
+claim-hud-admin: "<#f59e0b>⚜ 관리자 구역</#f59e0b> <gray>({name})</gray>{badge}"
 shovel-corner-hud: "<#38bdf8>📐 시작점 ({x}, {z})</#38bdf> <gray>| 예상 크기: {w}×{l} ({area}블록) | 보유: {available}</gray>"
 shovel-idle-hud: "<#38bdf8>⛏ 영토 도구 ({mode})</#38bdf> <gray>| 우클릭으로 모서리 지정 | 보유 블록: {available}</gray>"
+hud-badge-owner: "<green>[소유자]</green>"
+hud-badge-trust: "<aqua>[{tier}]</aqua>"
+hud-badge-pvp: "<red>[⚔ PvP]</red>"
+hud-badge-protected: "<gray>[보호됨]</gray>"
+hud-badge-isolated: "<red>[격리]</red>"
+bossbar-territory-format: "<aqua>{owner}</aqua> <gray>·</gray> <white>{name}</white>{isolated} <gray>|</gray> {pvp}"
+bossbar-pvp-on: "<red>⚔ PvP</red>"
+bossbar-pvp-off: "<green>🛡 안전</green>"
 
 # --- 보스바 모드 안내 배너 ---
 bossbar-resizing: "<aqua>📐 영토 크기 조정 중 — 새 모서리 위치를 우클릭하세요</aqua>"
 bossbar-subdividing: "<light_purple>⊞ 세부 구역 생성 중 — 반대쪽 모서리를 우클릭하세요</light_purple>"
 bossbar-creating: "<aqua>📐 새 영토 생성 중 — 대각선 반대쪽 모서리를 우클릭하세요</aqua>"
+
+# --- 권한 등급, 모드 및 플래그 ---
+perm-owner: "소유자"
+perm-manage: "관리"
+perm-build: "건축"
+perm-container: "컨테이너"
+perm-access: "접근"
+perm-none: "없음"
+
+mode-basic: "일반"
+mode-subdivide: "세부 구역"
+mode-admin: "관리자"
+
+flag-pvp: "PvP 허용"
+flag-explosions: "폭발 피해 허용"
+flag-fire_spread: "화재 확산 허용"
+flag-mob_griefing: "몬스터 블록 훼손 허용"
+flag-public_access: "전체 문/버튼 접근 허용"
+flag-piston_cross_border: "경계 외부 피스톤 허용"
+flag-entry_notify: "입장 알림 표시"
+flag-hostile_spawns: "적대적 몹 자연 스폰 허용"
 
 # --- 일반 및 명령어 오류 ---
 no-permission: "<red>이 기능을 사용할 권한이 없습니다.</red>"
@@ -26,6 +55,58 @@ command-disabled: "<red>하위 명령어 <white>/{command}</white>는 command-al
 player-not-found: "<red>플레이어 <white>{target}</white>의 접속 기록을 찾을 수 없습니다.</red>"
 invalid-integer: "<red>수량은 올바른 정수여야 합니다.</red>"
 world-disabled: "<red>이 월드에서는 보호구역 기능이 비활성화되어 있습니다.</red>"
+unknown-subcommand: "<aqua>/{cmd}</aqua> <gray>(대시보드) |</gray> <white>{available}</white>"
+
+# --- 도움말 및 코어 명령어 ---
+help-header: "<gradient:#38bdf8:#818cf8><bold>{plugin} 명령어</bold></gradient> <gray>(/{cmd} — {page}/{total} 페이지):</gray>"
+help-click-hint: "클릭하여 명령어 입력"
+help-prev: "« 이전"
+help-next: "다음 »"
+help-footer: "<gray>페이지:</gray> {prev} <gray>| {page}/{total} |</gray> {next}"
+aliases-summary: "<aqua>동적 별칭:</aqua> 단독 <white>{enabled}/{total}</white>개, 사용자 지정 <white>{custom}</white>개."
+alias-list: "<aqua>사용자 지정 별칭 ({count}개):</aqua> <white>{items}</white>"
+alias-added: "<green>사용자 지정 별칭 <white>/{alias}</white> -> <aqua>{target}</aqua>을(를) 등록했습니다.</green>"
+alias-removed: "<yellow>사용자 지정 별칭 <white>/{alias}</white>을(를) 삭제했습니다.</yellow>"
+alias-not-found: "<red>사용자 지정 별칭 <white>/{alias}</white>을(를) 찾을 수 없습니다.</red>"
+status-summary: "<aqua>Claims 상태</aqua> <gray>|</gray> 보호구역: <white>{claims}</white>개 <gray>(세부: <white>{subclaims}</white>개) |</gray> 모듈: <white>{modules}</white>개 <gray>|</gray> 별칭: <white>{aliases}</white>개 <gray>|</gray> 런타임: <white>{scheduler} / {ui}</white>"
+
+# --- 서브명령어 설명 ---
+cmd-desc-help: "사용 가능한 명령어 목록 보기"
+cmd-desc-menu: "Claims 대시보드 GUI 열기"
+cmd-desc-admin: "관리자 제어 패널 GUI 열기"
+cmd-desc-status: "모듈 및 서비스 실행 상태 확인"
+cmd-desc-aliases: "활성화된 단독/사용자 지정 별칭 목록 보기"
+cmd-desc-alias: "사용자 지정 명령어 별칭 관리 (add/remove/list)"
+cmd-desc-reload: "설정, 다국어, 모듈 및 별칭 다시 불러오기"
+cmd-desc-claim: "현재 위치를 중심으로 보호구역 생성"
+cmd-desc-info: "현재 위치의 보호구역 정보 확인"
+cmd-desc-list: "소유하거나 권한을 받은 보호구역 목록 보기"
+cmd-desc-blocks: "클레임 블록 보유량 및 한도 확인"
+cmd-desc-settings: "현재 보호구역의 이름, 인사말 및 플래그 설정"
+cmd-desc-rename: "현재 서 있는 보호구역 이름 변경"
+cmd-desc-greeting: "현재 보호구역의 입장 인사말 설정 또는 삭제"
+cmd-desc-trust: "플레이어에게 보호구역 권한 부여"
+cmd-desc-untrust: "플레이어의 보호구역 권한 해제"
+cmd-desc-extend: "바라보는 방향으로 현재 보호구역 확장 또는 축소"
+cmd-desc-transfer: "현재 보호구역 소유권 양도"
+cmd-desc-restrict: "세부 구역의 상위 권한 상속 격리 전환"
+cmd-desc-abandon: "현재 보호구역 포기"
+cmd-desc-abandonall: "소유한 모든 보호구역 포기"
+cmd-desc-subdivide: "세부 구역 생성 도구 모드 전환"
+cmd-desc-adminclaims: "관리자 구역 생성 도구 모드 전환"
+cmd-desc-adjustblocks: "플레이어의 보너스 클레임 블록 조정"
+cmd-desc-trapped: "보호구역 내부에 갇혔을 때 가까운 야생으로 탈출"
+cmd-desc-cancel: "진행 중인 영역 선택 및 경계 표시 초기화"
+
+# --- 명령어 사용법 ---
+usage-alias: "<yellow>사용법: /{cmd} alias <add|remove|list></yellow>"
+usage-alias-add: "<yellow>사용법: /{cmd} alias add <이름> <명령어...></yellow>"
+usage-alias-remove: "<yellow>사용법: /{cmd} alias remove <이름></yellow>"
+usage-rename: "<yellow>사용법: /claims rename <이름></yellow>"
+usage-greeting: "<yellow>사용법: /claims greeting <메시지|clear></yellow>"
+usage-trust: "<yellow>사용법: /claims trust <플레이어|public> [access|container|build|manage]</yellow>"
+usage-extend: "<yellow>사용법: /extendclaim <블록수> (바라보는 방향으로 확장 또는 축소)</yellow>"
+usage-adjustblocks: "<yellow>사용법: /adjustclaimblocks <플레이어> <증감량></yellow>"
 
 # --- 보호 거부 알림 ---
 deny-build: "<red>✖ 건축 권한이 없습니다</red> <gray>(소유자: {owner})</gray>"
@@ -37,12 +118,17 @@ deny-pvp: "<red>✖ 이 구역에서는 PvP가 금지되어 있습니다.</red>"
 # --- 영토 생성, 크기 조정 및 정보 ---
 claim-created: "<green>영토가 생성되었습니다! 크기: <white>{w}×{l}</white> (<white>{area}</white>블록)</green>"
 claim-resized: "<green>영토 크기가 조정되었습니다! 새 크기: <white>{w}×{l}</white> (<white>{area}</white>블록)</green>"
-subclaim-created: "<green>세부 구역(서브클레임)이 생성되었습니다!</green>"
+subclaim-created: "<green>세부 구역(서브클레임)이 생성되었습니다! (<white>{mode}</white>)</green>"
+subclaim-mode-2d: "전체 높이 2D"
+subclaim-mode-3d: "3D Y:{min_y}..{max_y}"
 claim-abandoned: "<yellow>영토를 포기했습니다. 반환된 클레임 블록: <white>{refund}</white></yellow>"
 claims-abandoned-all: "<yellow>모든 보호구역(<white>{count}</white>개)을 포기했습니다. 반환된 블록: <white>{refund}</white></yellow>"
 claim-overlap: "<red>다른 영토와 겹치므로 생성/확장할 수 없습니다.</red>"
 claim-too-small: "<red>영토 최소 크기({min_w}×{min_w}, {min_area}블록)보다 작습니다.</red>"
 claim-insufficient-blocks: "<red>클레임 블록이 부족합니다! 필요: <white>{needed}</white>, 보유: <white>{available}</white></red>"
+claim-max-reached: "<red>최대 소유 가능한 보호구역 수(<white>{current}/{max}</white>)에 도달했습니다.</red>"
+claim-cancelled-by-plugin: "<red>다른 플러그인에 의해 작업이 취소되었습니다.</red>"
+claim-resize-corner-stale: "<yellow>크기 조정 중 영토 경계가 변경되어 취소되었습니다. 모서리를 다시 선택해 주세요.</yellow>"
 outside-parent: "<red>세부 구역은 상위 보호구역의 경계를 벗어날 수 없습니다.</red>"
 claim-update-failed: "<red>보호구역을 생성하거나 수정할 수 없습니다.</red>"
 not-in-claim: "<red>현재 위치에 보호구역이 없습니다.</red>"
@@ -56,12 +142,15 @@ claim-greeting-cleared: "<yellow>보호구역 입장 인사말을 삭제했습�
 # --- 권한 및 세부 구역 격리 ---
 trust-updated: "<green><white>{target}</white>님에게 <aqua>{level}</aqua> 권한을 부여했습니다.</green>"
 trust-removed: "<yellow><white>{target}</white>님의 권한을 해제했습니다.</yellow>"
+trust-not-trusted: "<gray><white>{target}</white>님은 이 보호구역에 신뢰 등록되어 있지 않습니다.</gray>"
 trust-cleared-all: "<yellow>이 보호구역의 모든 신뢰 권한을 초기화했습니다.</yellow>"
 subclaim-restricted: "<aqua>세부 구역 상속 차단(inheritNothing): <white>{state}</white></aqua>"
+state-isolated: "격리됨"
+state-inheriting: "상속 중"
 
-# --- 조회, 도구 및 탈출 ---
+# --- 조회, 도구, 블록 및 탈출 ---
 claim-inspect: "<aqua>[{name}]</aqua> <gray>소유자:</gray> <white>{owner}</white> <gray>| 크기:</gray> <white>{w}×{l} ({area}블록)</white> <gray>| 내 권한:</gray> <green>{trust}</green>"
-claim-nearby-highlighted: "<gray>주변 보호구역을 강조 표시했습니다 (<white>{name}</white>, 소유자: <white>{owner}</white>).</gray>"
+claim-nearby-highlighted: "<gray>가장 가까운 보호구역을 강조 표시했습니다 (<white>{name}</white>, 소유자: <white>{owner}</white>, 거리 <white>{dist}</white>블록).</gray>"
 claim-none-nearby: "<gray>주변에서 보호구역을 찾지 못했습니다.</gray>"
 mode-switched: "<aqua>영토 도구 모드가 <white>{mode}</white>(으)로 전환되었습니다.</aqua>"
 mode-switched-admin: "<gold>영토 도구 모드가 <white>{mode}</white>(으)로 전환되었습니다.</gold>"
@@ -70,6 +159,289 @@ trapped-success: "<green>안전한 외곽 위치로 이동했습니다.</green>"
 trapped-not-needed: "<yellow>현재 위치에서는 탈출이 필요하지 않거나 소유자/권한 보유 구역입니다.</yellow>"
 trapped-no-safe-spot: "<red>주변에서 안전한 야생 위치를 찾지 못했습니다.</red>"
 portal-trap-rescued: "<green>네더 포탈 갇힘이 감지되어 안전한 위치로 이동했습니다.</green>"
+blocks-balance-header: "<gradient:#38bdf8:#818cf8><bold>클레임 블록 정보 — {target}</bold></gradient>"
+blocks-balance-body: "<gray>누적:</gray> <white>{accrued}/{max}</white> <gray>| 보너스:</gray> <aqua>{bonus}</aqua> <gray>| 사용:</gray> <yellow>{used}</yellow> <gray>| 잔여:</gray> <green>{available}</green> <gray>| 영토:</gray> <white>{claims}{limit}</white>"
+blocks-limit-unlimited: " (무제한)"
+blocks-limit-capped: "/{max_claims}"
 
 # --- 관리자 ---
 claim-blocks-adjusted: "<green><white>{target}</white>님의 클레임 블록을 조정했습니다 (보너스: <white>{bonus}</white>, 보유: <white>{available}</white>).</green>"
+admin-cleanup-run: "<green>미사용 보호구역 정리를 완료했습니다. 삭제된 영토: <white>{count}</white>개.</green>"
+
+# --- 공용 UI 및 확인 창 ---
+ui-confirm-button: "<green><bold>✔ 확인</bold></green>"
+ui-cancel-button: "<red><bold>✖ 취소</bold></red>"
+ui-cancel-plain: "<gray>취소</gray>"
+ui-close-plain: "<gray>닫기</gray>"
+ui-confirmation-required: "<yellow>확인이 필요합니다</yellow>"
+ui-confirmation-cancel-lore:
+  - "<gray>변경 사항을 저장하지 않고 닫습니다.</gray>"
+ui-prev-page: "<yellow>이전 페이지</yellow>"
+ui-next-page: "<yellow>다음 페이지</yellow>"
+ui-back-dashboard: "<gray>대시보드로 돌아가기</gray>"
+ui-back-claims: "<gray>영토 목록으로 돌아가기</gray>"
+ui-back-parent: "<gray>상위 영토로 돌아가기</gray>"
+ui-back-detail: "<gray>영토 상세로 돌아가기</gray>"
+ui-back-trust: "<gray>권한 목록으로 돌아가기</gray>"
+ui-back-admin: "<gray>관리자 패널로 돌아가기</gray>"
+ui-enabled: "<green>활성화</green>"
+ui-disabled: "<red>비활성화</red>"
+ui-on: "<green>켜짐</green>"
+ui-off: "<red>꺼짐</red>"
+ui-on-red: "<red>켜짐</red>"
+ui-off-green: "<green>꺼짐</green>"
+ui-dialog-tag: " (대화창)"
+ui-public-label: "전체 공개 (Public)"
+ui-admin-owner: "관리자"
+ui-wilderness-label: "야생 (Wilderness)"
+
+# --- 채팅 입력 프롬프트 (구버전 < 1.21.6) ---
+chat-prompt-rename: "<aqua>채팅창에 새 보호구역 이름을 입력하세요 (최대 48자, 취소하려면 <white>cancel</white> 입력).</aqua>"
+chat-prompt-greeting: "<aqua>채팅창에 새 입장 인사말을 입력하세요 (삭제: <white>clear</white>, 취소: <white>cancel</white>).</aqua>"
+chat-prompt-trust: "<aqua>Build 권한을 부여할 플레이어 닉네임(또는 <white>public</white>)을 입력하세요 (취소: <white>cancel</white>).</aqua>"
+chat-prompt-transfer: "<gold>소유권을 넘길 새 소유자의 닉네임을 입력하세요 (취소: <white>cancel</white>).</gold>"
+chat-prompt-cancelled: "<gray>입력이 취소되었습니다.</gray>"
+chat-prompt-expired: "<yellow>채팅 입력 시간이 초과되었습니다.</yellow>"
+
+# --- 대시보드 및 영토 목록 ---
+gui-dashboard-title: "<gradient:#38bdf8:#818cf8><bold>Claims 대시보드</bold></gradient>"
+gui-overview-name: "<aqua><bold>내 보호구역 요약</bold></aqua>"
+gui-overview-lore:
+  - "<gray>소유한 보호구역:</gray> <white>{owned}</white>개"
+  - "<gray>누적 / 보너스:</gray> <white>{accrued}</white> <gray>+</gray> <aqua>{bonus}</aqua>"
+  - "<gray>사용 중인 블록:</gray> <white>{used}</white>"
+  - "<gray>사용 가능 블록:</gray> <green>{available}</green>"
+  - "<gray>현재 위치:</gray> <white>{location}</white>"
+gui-my-claims-name: "<green><bold>내 보호구역 목록</bold></green>"
+gui-my-claims-lore:
+  - "<gray>소유하거나 권한을 받은 보호구역을 보고"
+  - "<gray>경계 확인, 이동 또는 세부 설정을 합니다."
+gui-manage-current-name: "<aqua><bold>현재 위치 보호구역 관리</bold></aqua>"
+gui-manage-current-in-lore:
+  - "<gray>현재 구역:</gray> <white>{name}</white>"
+  - "<yellow>클릭하여 설정 및 권한 관리</yellow>"
+gui-manage-current-wild-lore:
+  - "<red>현재 보호구역 안에 있지 않습니다.</red>"
+  - "<gray>클릭하여 현재 위치 주변에 보호구역을 생성합니다.</gray>"
+gui-tool-name: "<gold><bold>영토 도구 및 모드</bold></gold>"
+gui-tool-lore:
+  - "<gray>현재 모드:</gray> <aqua>{mode}</aqua>"
+  - "<yellow>좌클릭: 도구 지급 | 우클릭: 모드 전환</yellow>"
+gui-tool-ready: "<aqua>⛏ 영토 도구({tool}) 준비 완료! 두 모서리를 우클릭하세요.</aqua>"
+gui-bossbar-on: "<aqua>보스바 영토 배너: 켜짐</aqua>"
+gui-bossbar-off: "<gray>보스바 영토 배너: 꺼짐</gray>"
+gui-bossbar-lore:
+  - "<yellow>상단 보스바에 현재 영토 상태를 표시합니다</yellow>"
+gui-actionbar-on: "<aqua>액션바 HUD: 켜짐</aqua>"
+gui-actionbar-off: "<gray>액션바 HUD: 꺼짐</gray>"
+gui-actionbar-lore:
+  - "<yellow>클릭하여 상시 액션바 HUD를 전환합니다</yellow>"
+gui-admin-panel-btn-name: "<red><bold>관리자 제어 패널</bold></red>"
+gui-admin-panel-btn-lore:
+  - "<gray>전체 보호구역 조회, 블록 조정 및 시스템 도구를 엽니다."
+gui-admin-bypass-on: "<red><bold>관리자 우회 모드: 켜짐</bold></red>"
+gui-admin-bypass-off: "<gray>관리자 우회 모드: 꺼짐</gray>"
+gui-admin-bypass-lore:
+  - "<yellow>모든 보호구역 제한을 일시적으로 우회합니다.</yellow>"
+
+gui-claim-list-title: "<aqua><bold>내 보호구역 ({page}/{total})</bold></aqua>"
+gui-filter-btn-name: "<aqua><bold>필터: {filter}</bold></aqua>"
+gui-filter-btn-lore:
+  - "<yellow>클릭하여 필터 전환</yellow>"
+filter-all: "전체"
+filter-owned: "내 소유"
+filter-trusted: "신뢰받음"
+filter-admin: "관리자"
+gui-claim-item-lore:
+  - "<gray>소유자:</gray> <white>{owner}</white>"
+  - "<gray>월드:</gray> <white>{world}</white>"
+  - "<gray>좌표:</gray> <white>({min_x}, {min_z}) ~ ({max_x}, {max_z})</white>"
+  - "<gray>크기:</gray> <white>{w}×{l} ({area}블록)</white>"
+  - "<gray>세부 구역:</gray> <white>{subclaims}</white>개"
+  - ""
+  - "<yellow>좌클릭: 상세 설정 및 권한 관리</yellow>"
+  - "{action_line}"
+gui-claim-action-tp: "<aqua>우클릭: 경계 표시 및 이동</aqua>"
+gui-claim-action-vis: "<aqua>우클릭: 경계 표시</aqua>"
+
+# --- 보호구역 상세, 세부 구역 및 권한 관리 ---
+gui-claim-detail-title: "<aqua><bold>영토: {name}</bold></aqua>"
+gui-claim-info-name: "<aqua><bold>보호구역 정보</bold></aqua>"
+gui-claim-info-lore:
+  - "<gray>영토 ID:</gray> <white>#{id}</white>"
+  - "<gray>소유자:</gray> <white>{owner}</white>"
+  - "<gray>월드:</gray> <white>{world}</white>"
+  - "<gray>좌표:</gray> <white>({min_x}, {min_y}, {min_z}) ~ ({max_x}, {max_y}, {max_z})</white>"
+  - "<gray>크기:</gray> <white>{w}×{l} ({area}블록)</white>"
+  - "<gray>인사말:</gray> <white>{greeting}</white>"
+gui-trust-btn-name: "<green><bold>신뢰 플레이어 및 권한</bold></green>"
+gui-trust-btn-lore:
+  - "<gray>등록된 신뢰 항목:</gray> <white>{count}</white>개"
+  - "<yellow>클릭하여 권한 매트릭스 열기</yellow>"
+gui-settings-btn-name: "<aqua><bold>이름 및 보호 플래그{tag}</bold></aqua>"
+gui-settings-btn-lore:
+  - "<gray>PvP, 폭발, 화재, 몹 훼손, 적대적 몹 스폰,"
+  - "<gray>피스톤 및 입장 인사말을 설정합니다."
+gui-subclaim-settings-btn-name: "<light_purple><bold>세부 구역 설정{tag}</bold></light_purple>"
+gui-subclaim-settings-btn-lore:
+  - "<gray>세부 구역 이름, 상위 상속 격리 및 플래그를 설정합니다."
+gui-subclaims-btn-name: "<light_purple><bold>세부 구역 (Subclaims)</bold></light_purple>"
+gui-subclaims-btn-lore:
+  - "<gray>세부 구역:</gray> <white>{count}</white>개"
+  - "<yellow>클릭하여 목록 보기 및 설정</yellow>"
+gui-visualize-tp-name: "<yellow><bold>경계 표시 및 이동</bold></yellow>"
+gui-visualize-only-name: "<yellow><bold>경계 표시</bold></yellow>"
+gui-visualize-tp-lore:
+  - "<gray>좌클릭: 경계 시각화</gray>"
+  - "<aqua>우클릭: 영토 중심으로 이동</aqua>"
+gui-visualize-only-lore:
+  - "<gray>클릭: 경계 시각화</gray>"
+gui-transfer-btn-name: "<gold><bold>소유권 양도{tag}</bold></gold>"
+gui-transfer-btn-lore:
+  - "<gray>이 보호구역의 소유권을 다른 플레이어에게 넘깁니다."
+gui-abandon-btn-name: "<red><bold>보호구역 포기</bold></red>"
+gui-abandon-btn-lore:
+  - "<gray>삭제 전 확인 대화창을 엽니다."
+
+gui-subclaim-list-title: "<light_purple><bold>세부 구역: {name} ({page}/{total})</bold></light_purple>"
+gui-subclaim-item-lore:
+  - "<gray>상속 격리(inheritNothing):</gray> {state}"
+  - "<gray>좌표:</gray> <white>({min_x}, {min_y}, {min_z}) ~ ({max_x}, {max_y}, {max_z})</white>"
+  - "<yellow>좌클릭: 관리 / 설정</yellow>"
+  - "<aqua>우클릭: 경계 표시</aqua>"
+gui-subclaim-create-btn-name: "<aqua><bold>+ 세부 구역 생성 (Subdivide 모드)</bold></aqua>"
+gui-subclaim-create-btn-lore:
+  - "<gray>클릭 시 세부 구역 모드로 전환하고 도구를 지급합니다."
+  - "<gray>같은 높이 클릭 = 전체 높이 2D / Shift·다른 높이 = 3D"
+
+gui-trust-matrix-title: "<green><bold>권한 목록: {name}</bold></green>"
+gui-trust-entry-lore:
+  - "<gray>현재 등급:</gray> <green>{tier_label} ({tier_code})</green>"
+  - ""
+  - "<yellow>좌클릭: 다음 등급으로 순환</yellow>"
+  - "<red>우클릭: 권한 해제</red>"
+gui-trust-add-btn-name: "<green><bold>+ 신뢰 플레이어 추가{tag}</bold></green>"
+gui-trust-add-btn-lore:
+  - "<gray>플레이어 또는 전체 공개(public) 권한을 부여합니다."
+
+# --- 구버전 GUI 폴백 및 채팅 입력 버튼 ---
+gui-flags-title: "<aqua><bold>플래그 설정: {name}</bold></aqua>"
+gui-flag-item-lore:
+  - "<gray>현재 상태:</gray> {state}"
+  - "<yellow>클릭하여 전환</yellow>"
+gui-rename-btn-name: "<aqua><bold>보호구역 이름 변경</bold></aqua>"
+gui-rename-btn-lore:
+  - "<gray>현재 이름:</gray> <white>{name}</white>"
+  - "<yellow>클릭 후 채팅으로 새 이름 입력</yellow>"
+gui-greeting-btn-name: "<aqua><bold>입장 인사말 수정</bold></aqua>"
+gui-greeting-btn-lore:
+  - "<gray>현재 인사말:</gray> <white>{greeting}</white>"
+  - "<yellow>클릭 후 채팅으로 인사말 입력</yellow>"
+gui-isolation-btn-name: "<light_purple><bold>상위 권한 상속 격리</bold></light_purple>"
+gui-isolation-btn-lore:
+  - "<gray>상속 격리(inheritNothing):</gray> {state}"
+  - "<yellow>클릭하여 전환</yellow>"
+gui-trust-select-title: "<green><bold>신뢰할 플레이어 선택 ({page}/{total})</bold></green>"
+gui-trust-public-name: "<aqua>전체 공개 (Public)</aqua>"
+gui-trust-public-lore:
+  - "<yellow>클릭하여 모든 플레이어에게 Access 권한 부여</yellow>"
+gui-trust-player-lore:
+  - "<yellow>클릭하여 Build 권한 부여</yellow>"
+gui-custom-player-input-name: "<gold><bold>채팅으로 닉네임 직접 입력</bold></gold>"
+gui-custom-player-input-lore:
+  - "<gray>오프라인 플레이어나 정확한 닉네임을 직접 입력합니다."
+gui-transfer-select-title: "<gold><bold>새 소유자 선택 ({page}/{total})</bold></gold>"
+gui-transfer-player-lore:
+  - "<yellow>클릭하여 소유권 양도</yellow>"
+gui-transfer-confirm-body: "{name}의 소유권을 {target}님에게 양도할까요?"
+
+# --- 관리자 패널 및 전체 클레임 브라우저 ---
+gui-admin-panel-title: "<red><bold>Claims 관리자 패널</bold></red>"
+gui-admin-blocks-btn-name: "<gold><bold>클레임 블록 조정{tag}</bold></gold>"
+gui-admin-blocks-btn-lore:
+  - "<gray>플레이어의 보너스 클레임 블록을 증감합니다."
+gui-admin-browser-btn-name: "<aqua><bold>전체 서버 보호구역 탐색</bold></aqua>"
+gui-admin-browser-btn-lore:
+  - "<gray>전체 상위 보호구역:</gray> <white>{claims}</white>개"
+  - "<gray>전체 세부 구역:</gray> <white>{subclaims}</white>개"
+  - "<yellow>클릭하여 모든 구역을 조회/이동/관리합니다</yellow>"
+gui-admin-status-name: "<aqua><bold>시스템 현황</bold></aqua>"
+gui-admin-status-lore:
+  - "<gray>로드된 보호구역:</gray> <white>{claims}</white>개"
+  - "<gray>로드된 세부 구역:</gray> <white>{subclaims}</white>개"
+  - "<gray>접속 중인 플레이어:</gray> <white>{players}</white>명"
+  - "<gray>미사용 자동 정리:</gray> {cleanup}"
+gui-admin-reload-name: "<green><bold>설정 다시 불러오기</bold></green>"
+gui-admin-reload-lore:
+  - "<gray>config.yml, 다국어 및 별칭을 리로드합니다."
+gui-admin-cleanup-name: "<yellow><bold>미사용 보호구역 즉시 정리</bold></yellow>"
+gui-admin-cleanup-lore:
+  - "<gray>{days}일 이상 미접속한 소형 보호구역을 정리합니다."
+  - "<yellow>클릭하여 즉시 실행</yellow>"
+gui-admin-browser-title: "<red><bold>전체 보호구역 ({page}/{total})</bold></red>"
+gui-admin-blocks-menu-title: "<red><bold>보너스 블록 조정 ({page}/{total})</bold></red>"
+gui-admin-blocks-player-lore:
+  - "<gray>사용 가능:</gray> <green>{available}</green>"
+  - "<gray>보너스:</gray> <aqua>{bonus}</aqua>"
+  - "<yellow>좌클릭: +500블록 | 우클릭: -500블록</yellow>"
+
+# --- 확인 대화창 ---
+dialog-transfer-confirm-title: "<gold><bold>소유권 양도 확인</bold></gold>"
+dialog-transfer-confirm-body: "<gray><white>{name}</white>의 소유권을 <white>{target}</white>님에게 양도하시겠습니까?</gray>"
+dialog-transfer-confirm-btn: "<gold>양도하기</gold>"
+dialog-abandon-confirm-title: "<red><bold>보호구역 포기</bold></red>"
+dialog-abandon-confirm-body: "<gray>정말 <white>{name}</white> 보호구역을 포기하시겠습니까?\n모든 신뢰 목록과 플래그 설정이 삭제됩니다.</gray>"
+dialog-abandon-confirm-btn: "<red>포기하기</red>"
+dialog-abandon-all-confirm-title: "<red><bold>모든 보호구역 포기</bold></red>"
+dialog-abandon-all-confirm-body: "<gray>소유한 모든 보호구역(<white>{count}</white>개)을 영구적으로 포기합니다.\n계속하시겠습니까?</gray>"
+dialog-abandon-all-confirm-btn: "<red>모두 포기</red>"
+dialog-remove-trust-title: "<red><bold>신뢰 권한 해제</bold></red>"
+dialog-remove-trust-body: "<gray><white>{name}</white>에서 <white>{target}</white>님의 권한을 해제할까요?</gray>"
+dialog-remove-trust-btn: "<red>해제</red>"
+dialog-subclaim-isolate-title: "<light_purple><bold>세부 구역 상속 격리 전환</bold></light_purple>"
+dialog-subclaim-isolate-body: "<gray><white>{name}</white>의 상속 차단(inheritNothing)을 <white>{state}</white>(으)로 변경할까요?</gray>"
+dialog-subclaim-isolate-btn: "<green>전환</green>"
+
+# --- Paper 네이티브 Dialog (1.21.6+) ---
+dialog-settings-title: "<gradient:#38bdf8:#818cf8><bold>보호구역 설정</bold></gradient>"
+dialog-settings-body: "<gray>영토 ID:</gray> <white>#{id}</white>  <gray>| 크기:</gray> <white>{w}×{l} ({area}블록)</white>"
+dialog-settings-name-label: "<aqua>보호구역 이름</aqua>"
+dialog-settings-greeting-label: "<aqua>입장 인사말 (비우면 삭제)</aqua>"
+dialog-settings-save-btn: "<green>✔ 설정 저장</green>"
+dialog-settings-saved: "<green>[<white>{name}</white>] 보호구역 설정을 저장했습니다.</green>"
+dialog-flag-pvp: "<red>구역 내 PvP 허용</red>"
+dialog-flag-explosions: "<gold>폭발 피해 허용</gold>"
+dialog-flag-fire_spread: "<yellow>화재 확산 허용</yellow>"
+dialog-flag-mob_griefing: "<green>몬스터 블록 훼손 허용</green>"
+dialog-flag-public_access: "<aqua>전체 문/버튼 접근 허용</aqua>"
+dialog-flag-piston_cross_border: "<gold>경계 외부 피스톤 허용</gold>"
+dialog-flag-entry_notify: "<light_purple>입장 알림 표시</light_purple>"
+dialog-flag-hostile_spawns: "<red>적대적 몹 자연 스폰 허용</red>"
+
+dialog-trust-title: "<aqua><bold>신뢰 권한 추가</bold></aqua>"
+dialog-trust-body: "<gray>대상 보호구역:</gray> <white>{name}</white>"
+dialog-trust-target-label: "<aqua>플레이어 이름 (전체 공개는 'public')</aqua>"
+dialog-trust-tier-label: "<aqua>권한 등급</aqua>"
+dialog-trust-opt-access: "<gray>접근 Access (문 / 버튼 / 레버)</gray>"
+dialog-trust-opt-container: "<gold>컨테이너 Container (상자 / 동물 / 농작물)</gold>"
+dialog-trust-opt-build: "<green>건축 Build (블록 설치 / 파괴)</green>"
+dialog-trust-opt-manage: "<aqua>관리 Manage (권한 및 설정 관리)</aqua>"
+dialog-trust-confirm-btn: "<green>✔ 권한 부여</green>"
+dialog-enter-player-name: "<red>대상 플레이어 이름을 입력해 주세요.</red>"
+
+dialog-transfer-title: "<gold><bold>보호구역 소유권 양도</bold></gold>"
+dialog-transfer-body: "<yellow>경고:</yellow> <gray><white>{name}</white> 및 포함된 모든 세부 구역의 소유권이 이전됩니다.</gray>"
+dialog-transfer-target-label: "<aqua>새 소유자 플레이어 이름</aqua>"
+dialog-transfer-confirm-btn: "<gold>✔ 소유권 양도</gold>"
+
+dialog-subclaim-title: "<light_purple><bold>세부 구역 설정</bold></light_purple>"
+dialog-subclaim-body: "<gray>상위 보호구역:</gray> <white>{parent}</white>"
+dialog-subclaim-name-label: "<aqua>세부 구역 이름</aqua>"
+dialog-subclaim-isolate-label: "<red>상위 권한 상속 차단 (격리)</red>"
+dialog-subclaim-save-btn: "<green>✔ 저장</green>"
+
+dialog-admin-blocks-title: "<red><bold>관리자: 클레임 블록 조정</bold></red>"
+dialog-admin-blocks-body: "<gray>플레이어의 보너스 클레임 블록을 추가하거나 차감합니다.</gray>"
+dialog-admin-blocks-target-label: "<aqua>대상 플레이어 이름</aqua>"
+dialog-admin-blocks-amount-label: "<aqua>보너스 블록 증감량</aqua>"
+dialog-admin-blocks-apply-btn: "<green>✔ 적용하기</green>"
